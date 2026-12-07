@@ -1,0 +1,88 @@
+@import "tailwindcss";
+
+:root {
+  /* Clinical Clean & High-Alert Clarity — SI-PITA CIRACAS */
+  --surface-page-canvas: #F8FAFC;
+  --surface-card: #FFFFFF;
+  --border-subtle: #E2E8F0;
+
+  /* Primary Brand */
+  --color-brand-primary: #0F766E;
+  --color-brand-primary-hover: #115E59;
+  --color-brand-soft: #F0FDFA;
+  --color-ink-primary: #0F172A;
+  --color-ink-secondary: #475569;
+
+  /* 4 Strict Status & Alert Tiers */
+  --status-critical-text: #DC2626;
+  --status-critical-bg: #FEF2F2;
+  --status-critical-border: #FECACA;
+
+  --status-warning-text: #D97706;
+  --status-warning-bg: #FFFBEB;
+  --status-warning-border: #FDE68A;
+
+  --status-safe-text: #059669;
+  --status-safe-bg: #ECFDF5;
+  --status-safe-border: #A7F3D0;
+
+  --status-neutral-text: #475569;
+  --status-neutral-bg: #F1F5F9;
+  --status-neutral-border: #CBD5E1;
+
+  --shadow-subtle: rgba(15, 23, 42, 0.04) 0px 1px 2px 0px;
+}
+
+@theme inline {
+  --color-brand-primary: #0F766E;
+  --color-brand-primary-hover: #115E59;
+  --color-brand-soft: #F0FDFA;
+  --color-canvas: #F8FAFC;
+  --color-card: #FFFFFF;
+  --color-border-subtle: #E2E8F0;
+
+  --color-critical: #DC2626;
+  --color-critical-bg: #FEF2F2;
+  --color-critical-border: #FECACA;
+
+  --color-warning: #D97706;
+  --color-warning-bg: #FFFBEB;
+  --color-warning-border: #FDE68A;
+
+  --color-safe: #059669;
+  --color-safe-bg: #ECFDF5;
+  --color-safe-border: #A7F3D0;
+
+  --color-neutral-text: #475569;
+  --color-neutral-bg: #F1F5F9;
+
+  --font-sans: var(--font-dm-sans), "DM Sans", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-dm-sans: var(--font-dm-sans), "DM Sans", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+@layer base {
+  html,
+  body,
+  button,
+  input,
+  select,
+  textarea {
+    font-family: var(--font-sans);
+    font-feature-settings: "ss03";
+  }
+
+  body {
+    background-color: #F8FAFC;
+    color: #0F172A;
+    overflow-x: hidden;
+  }
+}
+
+@media print {
+  body {
+    background-color: #FFFFFF !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+}
