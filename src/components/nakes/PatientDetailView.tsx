@@ -5,18 +5,25 @@ import {
   Activity,
   AlertTriangle,
   ArrowLeft,
+  Baby,
   BookOpen,
   Building2,
   CalendarCheck,
   CheckCircle2,
   ClipboardList,
+  Copy,
+  GraduationCap,
+  HeartHandshake,
   Hospital,
   Lock,
   MessageSquare,
   Plus,
+  Scale,
   School,
   ShieldAlert,
   ShieldCheck,
+  Smartphone,
+  TrendingDown,
   UserCheck,
 } from 'lucide-react';
 import {
@@ -30,6 +37,7 @@ import {
   TPT_BARRIER_REASONS,
 } from '@/data/mockData';
 import type {
+  BcgStatus,
   DiagnosticEvaluationResult,
   FamilyMember,
   HospitalDestination,
@@ -46,9 +54,12 @@ import type {
 } from '@/types/tpt';
 import { useTpt } from '@/context/TptContext';
 import {
+  buildFamilyPmoInviteMessage,
   canStartTpt,
+  checkDoseAdjustmentAlert,
   evaluatePatientTPTStatus,
   evaluateTptEligibility,
+  evaluateWeightFaltering,
   formatDateIndo,
   getCardThemeClasses,
   getEffectiveDiagnosticResult,
@@ -58,6 +69,7 @@ import {
   getNextControlInfo,
   getPatientCardVisualState,
   getPatientJejaringContact,
+  getPediatricWeightBand,
   getReferralDisplayHospital,
   getRegimenRecommendation,
   getSafeRegimen,
@@ -118,10 +130,17 @@ export function PatientDetailView({
     recordHospitalReturnStable,
     addSchoolCloseContact,
     updateSchoolCloseContact,
+    toggleKaderConsent,
+    toggleHasSmartphone,
+    recordPosyanduWeighing,
+    requestPosyanduMonitoring,
     showToast,
   } = useTpt();
 
   const [educationNotesDraft, setEducationNotesDraft] = useState(patient.educationNotes || '');
+  const [inlineWeightByMember, setInlineWeightByMember] = useState<
+    Record<string, { kg: string; bcg: BcgStatus }>
+  >({});
 
   // State UI Rujukan RS per member
   const [referFormOpenId, setReferFormOpenId] = useState<string | null>(null);
@@ -406,6 +425,31 @@ export function PatientDetailView({
               {patient.address} • Tgl Diagnosis: {formatDateIndo(patient.diagnosisDate)} •{' '}
               <span className="font-semibold text-[#0F766E]">{patient.kkSyncStatus}</span>
             </p>
+            {(patient.namaSekolah || patient.namaPosyandu) && (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                {patient.namaSekolah && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#FFFBEB] border border-[#FCD34D] text-[#B45309] text-xs font-bold">
+                    <GraduationCap className="w-3.5 h-3.5" />
+                    {patient.namaSekolah}
+                    {patient.kelas ? ` • ${patient.kelas}` : ''}
+                    {patient.tipeKasusTbAnak === 'tb_paru_bakteriologis'
+                      ? ' • TB Paru Bakteriologis (Prioritas Tinggi)'
+                      : patient.tipeKasusTbAnak === 'tb_paru_klinis'
+                      ? ' • TB Paru Klinis (Pausibasiler)'
+                      : patient.tipeKasusTbAnak === 'tb_ekstraparu'
+                      ? ' • TB Ekstraparu'
+                      : ''}
+                  </span>
+                )}
+                {patient.namaPosyandu && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#ECFDF5] border border-[#6EE7B7] text-[#059669] text-xs font-bold">
+                    <Baby className="w-3.5 h-3.5" />
+                    {patient.namaPosyandu}
+                    {patient.statusBcg ? ` • BCG: ${patient.statusBcg}` : ''}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
           {/* PIC Jejaring Box */}
@@ -483,6 +527,141 @@ export function PatientDetailView({
               </span>
             </div>
           )}
+        </div>
+      </div>
+
+      {/* PANEL PRIVASI (INFORMED CONSENT) & AKSES PORTAL KELUARGA (PMO MANDIRI) */}
+      <div className="bg-[#FFFFFF] rounded-2xl border border-[#E2E8F0] p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h3 className="text-base font-bold text-[#0F172A] flex items-center gap-2">
+              <HeartHandshake className="w-5 h-5 text-[#0F766E]" />
+              Portal Keluarga (PMO Mandiri) &amp; Pengaturan Privasi (Informed Consent)
+            </h3>
+            <p className="text-xs text-[#475569]">
+              Kelola tautan akses keluarga tanpa password (Kode + PIN 4 Angka) serta batas privasi
+              medis sesuai UU Kesehatan.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="px-3 py-1 rounded-full bg-[#F0FDFA] border border-[#99F6E4] text-[#0F766E] text-xs font-mono font-bold">
+              Kode: {patient.familyCode || 'CIRACAS-01'} • PIN: {patient.familyPin || '1234'}
+            </span>
+            {patient.householdVerifiedAt ? (
+              <span className="px-3 py-1 rounded-full bg-[#ECFDF5] border border-[#6EE7B7] text-[#059669] text-xs font-bold">
+                Verifikasi Mandiri: {formatDateIndo(patient.householdVerifiedAt)}
+              </span>
+            ) : (
+              <span className="px-3 py-1 rounded-full bg-[#FFFBEB] border border-[#FCD34D] text-[#D97706] text-xs font-bold">
+                Belum Verifikasi Mandiri Keluarga
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {/* Saklar Informed Consent Kader RW */}
+          <div
+            className={`rounded-xl p-4 border-2 flex items-start justify-between gap-3 transition-all ${
+              patient.kaderConsentGiven
+                ? 'bg-[#ECFDF5] border-[#6EE7B7]'
+                : 'bg-[#F8FAFC] border-[#CBD5E1]'
+            }`}
+          >
+            <div className="space-y-1">
+              <p className="text-sm font-bold text-[#0F172A] flex items-center gap-1.5">
+                <Lock className="w-4 h-4 text-[#0F766E]" />
+                Persetujuan Pasien (Informed Consent) untuk Pendampingan Kader
+              </p>
+              <p className="text-xs text-[#475569] leading-relaxed">
+                {patient.kaderConsentGiven
+                  ? 'AKTIF: Pasien menyetujui Kader RW membantu pendampingan minum obat TPT/OAT.'
+                  : 'NONAKTIF (Default Privasi Ketat): Seluruh diagnosis TB, GeneXpert, komorbid, & obat disembunyikan 100% dari Portal Kader RW.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={Boolean(patient.kaderConsentGiven)}
+              onClick={() => toggleKaderConsent(patient.id, !patient.kaderConsentGiven)}
+              className={`shrink-0 px-4 py-2 rounded-full text-xs font-bold cursor-pointer transition-colors ${
+                patient.kaderConsentGiven
+                  ? 'bg-[#059669] text-[#FFFFFF]'
+                  : 'bg-[#FFFFFF] border-2 border-[#64748B] text-[#475569]'
+              }`}
+            >
+              {patient.kaderConsentGiven ? 'Disetujui (ON)' : 'Privasi Ketat (OFF)'}
+            </button>
+          </div>
+
+          {/* Saklar Status Smartphone & Link WA Keluarga */}
+          <div className="bg-[#F0FDFA] border border-[#99F6E4] rounded-xl p-4 space-y-3">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-sm font-bold text-[#0F172A] flex items-center gap-1.5">
+                  <Smartphone className="w-4 h-4 text-[#0F766E]" />
+                  Kepemilikan Smartphone Keluarga
+                </p>
+                <p className="text-xs text-[#475569]">
+                  {patient.hasSmartphone !== false
+                    ? 'Memiliki HP: Gunakan tautan PMO mandiri di bawah.'
+                    : 'Tanpa HP: Otomatis masuk tiket verifikasi netral di Portal Kader RW.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => toggleHasSmartphone(patient.id, patient.hasSmartphone === false)}
+                className={`shrink-0 px-3.5 py-1.5 rounded-full text-xs font-bold cursor-pointer ${
+                  patient.hasSmartphone !== false
+                    ? 'bg-[#0F766E] text-[#FFFFFF]'
+                    : 'bg-[#FEF2F2] border border-[#FCA5A5] text-[#DC2626]'
+                }`}
+              >
+                {patient.hasSmartphone !== false ? 'Punya HP' : 'Tanpa HP'}
+              </button>
+            </div>
+
+            <div className="flex flex-wrap gap-2 pt-2 border-t border-[#99F6E4]">
+              <button
+                type="button"
+                onClick={async () => {
+                  const text = buildFamilyPmoInviteMessage(patient);
+                  try {
+                    await navigator.clipboard.writeText(text);
+                    showToast(
+                      `Link & PIN (${patient.familyCode} / ${patient.familyPin}) disalin ke clipboard!`,
+                      'success'
+                    );
+                  } catch {
+                    showToast('Gagal menyalin otomatis. Gunakan tombol Kirim WA.', 'warning');
+                  }
+                }}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#FFFFFF] border border-[#0F766E] text-[#0F766E] hover:bg-[#CCFBF1] text-xs font-bold cursor-pointer"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                Salin Link &amp; PIN PMO
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const text = buildFamilyPmoInviteMessage(patient);
+                  const phone = patient.familyPhone || '6281299001101';
+                  if (typeof window !== 'undefined') {
+                    window.open(
+                      `https://wa.me/${phone}?text=${encodeURIComponent(text)}`,
+                      '_blank',
+                      'noopener,noreferrer'
+                    );
+                  }
+                  showToast(`Membuka WhatsApp Keluarga ${patient.name} dengan Link & PIN PMO.`, 'success');
+                }}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-[#FFFFFF] text-xs font-bold cursor-pointer"
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+                Kirim Link &amp; PIN ke WA Keluarga
+              </button>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -684,6 +863,26 @@ export function PatientDetailView({
           const nextCtrl = getNextControlInfo(currentStartDate);
           const mVisual = getMemberCardVisualState(member);
           const mTheme = getCardThemeClasses(mVisual.tier);
+          const isChildBalita = member.age < 5;
+          const memberWeightHistory = member.riwayatBeratBadan || [];
+          const memberDoseAlert = isChildBalita
+            ? checkDoseAdjustmentAlert(memberWeightHistory)
+            : null;
+          const memberFaltering = isChildBalita
+            ? evaluateWeightFaltering(memberWeightHistory)
+            : null;
+          const memberLatestKg =
+            memberWeightHistory.length > 0
+              ? [...memberWeightHistory].sort((a, b) => a.tanggal.localeCompare(b.tanggal))[
+                  memberWeightHistory.length - 1
+                ].beratKg
+              : member.weightKg || null;
+          const memberWeightBand =
+            memberLatestKg && member.age <= 18 ? getPediatricWeightBand(memberLatestKg) : null;
+          const inlineWeightDraft = inlineWeightByMember[member.id] || {
+            kg: memberLatestKg ? String(memberLatestKg) : '',
+            bcg: member.statusBcg || 'tidak_tahu',
+          };
 
           return (
             <div
@@ -704,6 +903,7 @@ export function PatientDetailView({
                     <h4 className="text-lg font-bold text-[#0F172A]">{member.name}</h4>
                     <span className="px-2.5 py-0.5 rounded-full bg-[#F1F5F9] text-[#475569] text-xs font-bold">
                       {member.relation} • {member.age} th
+                      {member.weightKg ? ` • BB ${member.weightKg} kg` : ''}
                     </span>
                     <span
                       className={`px-2.5 py-0.5 rounded-full text-xs font-bold ${
@@ -739,6 +939,129 @@ export function PatientDetailView({
                   <p className="text-xs text-[#475569]">
                     {elig.label} • Faktor Risiko RM: <strong>{member.riskFactor}</strong>
                   </p>
+
+                  {/* Info Institusi Anak/Balita: Posyandu, BCG, Pita Dosis, Weight Faltering, & Sekolah */}
+                  {(isChildBalita || member.namaSekolah) && (
+                    <div className="space-y-2 pt-1.5">
+                      <div className="flex flex-wrap gap-1.5">
+                        {isChildBalita && member.namaPosyandu && (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#ECFDF5] border border-[#A7F3D0] text-[#059669] text-[11px] font-bold">
+                            <Baby className="w-3 h-3" />
+                            {member.namaPosyandu}
+                          </span>
+                        )}
+                        {isChildBalita && (
+                          <span
+                            className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+                              member.statusBcg === 'belum'
+                                ? 'bg-[#EA580C] text-[#FFFFFF]'
+                                : member.statusBcg === 'sudah'
+                                ? 'bg-[#ECFDF5] border border-[#6EE7B7] text-[#059669]'
+                                : 'bg-[#F1F5F9] text-[#475569]'
+                            }`}
+                          >
+                            {member.statusBcg === 'belum'
+                              ? 'BELUM BCG'
+                              : member.statusBcg === 'sudah'
+                              ? 'Sudah BCG'
+                              : 'BCG Tidak Tahu'}
+                          </span>
+                        )}
+                        {memberWeightBand && (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#F0FDFA] border border-[#99F6E4] text-[#0F766E] text-[11px] font-bold">
+                            <Scale className="w-3 h-3" />
+                            Pita Dosis: {memberWeightBand}
+                          </span>
+                        )}
+                        {member.namaSekolah && (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#FFFBEB] border border-[#FCD34D] text-[#B45309] text-[11px] font-bold">
+                            <GraduationCap className="w-3 h-3" />
+                            {member.namaSekolah}
+                            {member.kelas ? ` • ${member.kelas}` : ''}
+                          </span>
+                        )}
+                      </div>
+
+                      {memberFaltering?.status === 'red_flag_faltering' && (
+                        <div className="px-3 py-2 rounded-xl bg-[#FEF2F2] border border-[#FCA5A5] text-xs font-bold text-[#DC2626] flex items-center gap-2">
+                          <TrendingDown className="w-4 h-4 shrink-0" />
+                          <span>RED FLAG: {memberFaltering.message}</span>
+                        </div>
+                      )}
+
+                      {memberDoseAlert?.needsDoseAdjustment && memberDoseAlert.message && (
+                        <div className="px-3 py-2 rounded-xl bg-[#FFFBEB] border border-[#FCD34D] text-xs font-bold text-[#B45309]">
+                          ALERT PENYESUAIAN DOSIS: {memberDoseAlert.message}
+                        </div>
+                      )}
+
+                      {isChildBalita && (
+                        <div className="bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl p-2.5 flex flex-wrap items-center gap-2 text-xs">
+                          <span className="font-bold text-[#0F172A]">Catat BB / BCG:</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={40}
+                            step="0.1"
+                            placeholder="kg"
+                            value={inlineWeightDraft.kg}
+                            onChange={(e) =>
+                              setInlineWeightByMember((prev) => ({
+                                ...prev,
+                                [member.id]: { ...inlineWeightDraft, kg: e.target.value },
+                              }))
+                            }
+                            className="w-20 px-2 py-1 bg-[#FFFFFF] border border-[#CBD5E1] rounded-lg font-bold text-[#0F172A]"
+                          />
+                          <select
+                            aria-label={`Update BCG ${member.name}`}
+                            value={inlineWeightDraft.bcg}
+                            onChange={(e) =>
+                              setInlineWeightByMember((prev) => ({
+                                ...prev,
+                                [member.id]: {
+                                  ...inlineWeightDraft,
+                                  bcg: e.target.value as BcgStatus,
+                                },
+                              }))
+                            }
+                            className="px-2 py-1 bg-[#FFFFFF] border border-[#CBD5E1] rounded-lg font-semibold text-[#0F172A]"
+                          >
+                            <option value="sudah">Sudah BCG</option>
+                            <option value="belum">Belum BCG</option>
+                            <option value="tidak_tahu">Tidak Tahu</option>
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              recordPosyanduWeighing(patient.id, member.id, {
+                                beratKg: Number(inlineWeightDraft.kg),
+                                statusBcg: inlineWeightDraft.bcg,
+                                dicatatOleh: 'Nakes',
+                              })
+                            }
+                            className="px-2.5 py-1 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-[#FFFFFF] font-bold cursor-pointer"
+                          >
+                            Simpan BB
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              requestPosyanduMonitoring(patient.id, member.id, {
+                                posyanduId: member.posyanduId,
+                                namaPosyandu: member.namaPosyandu,
+                              })
+                            }
+                            className="px-2.5 py-1 rounded-lg bg-[#FFFFFF] border border-[#059669] text-[#059669] hover:bg-[#ECFDF5] font-bold cursor-pointer"
+                          >
+                            {member.posyanduMonitoringRequested
+                              ? '✓ Pantau Posyandu Aktif'
+                              : 'Minta Pantau Posyandu'}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {member.healthConditions.length > 0 && (
                     <div className="flex flex-wrap gap-1.5 pt-1">

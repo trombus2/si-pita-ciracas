@@ -8,25 +8,35 @@ import {
   TPT_BARRIER_REASONS,
 } from '@/data/mockData';
 import type {
+  AdherenceLogEntry,
+  BcgStatus,
   CanStartTptResult,
   CardVisualTier,
   DashboardAnalytics,
   DiagnosticEvaluationResult,
+  DoseAdjustmentResult,
   EvaluatedFamilyMember,
   FamilyMember,
+  FamilySymptomAlert,
   HospitalReferral,
   IndexPatient,
   JejaringContact,
   KaderInfo,
   NextControlInfo,
   PatientTptStatus,
+  PediatricWeightBand,
+  PmoStockAlertItem,
+  PosyanduBalitaItem,
+  PosyanduGroupSummary,
   RefusalByJejaringStat,
   RefusalByRwStat,
   RegimenRecommendation,
   ReturnedReferralNotification,
   RwCode,
   RwStat,
+  SchoolClusterMemberItem,
   SchoolClusterNotification,
+  SchoolClusterStratifiedGroup,
   SchoolExposureType,
   SideEffectReportItem,
   SumberJejaring,
@@ -34,6 +44,8 @@ import type {
   TptEligibilityResult,
   TptOutcomeStatus,
   UserAccount,
+  WeightFalteringResult,
+  WeightHistoryEntry,
 } from '@/types/tpt';
 import { formatDateIndo, getRelativeDateStr, getTodayDateStr, parseLocalDate } from '@/utils/date';
 
@@ -1214,6 +1226,101 @@ export function computeDashboardAnalytics(
   });
   sideEffectReports.sort((a, b) => (a.isSevere === b.isSevere ? 0 : a.isSevere ? -1 : 1));
 
+  // Panel Pemantauan PMO Keluarga ("1 Keluarga 1 Aplikasi")
+  const todayStr = filteredTbPatients.length > 0 ? getTodayDateStr() : '';
+  const familyCriticalAlerts: FamilySymptomAlert[] = [];
+  const lowStockAlerts: PmoStockAlertItem[] = [];
+  const missedTodayPmo: PmoStockAlertItem[] = [];
+  const noSmartphoneFamilies: IndexPatient[] = [];
+
+  filteredTbPatients.forEach((p) => {
+    if (p.hasSmartphone === false && !p.isSchoolCloseContactEmr) {
+      noSmartphoneFamilies.push(p);
+    }
+
+    const familyCode = p.familyCode || 'CIRACAS-00';
+    const familyPhone = p.familyPhone || '6281299001100';
+    const hasPhone = p.hasSmartphone !== false;
+
+    // 1. Evaluasi OAT Pasien Indeks (bukan kontak sekolah semata)
+    if (p.oatTherapy && !p.isSchoolCloseContactEmr) {
+      if (
+        p.oatTherapy.lastSymptomAlert &&
+        p.oatTherapy.lastSymptomAlert.severity === 'critical_alert' &&
+        !p.oatTherapy.lastSymptomAlert.resolved
+      ) {
+        familyCriticalAlerts.push(p.oatTherapy.lastSymptomAlert);
+      }
+      const takenToday = (p.oatTherapy.adherenceLogs || []).some((l) => l.date === todayStr);
+      const item: PmoStockAlertItem = {
+        patientId: p.id,
+        patientName: p.name,
+        rw: p.rw,
+        familyCode,
+        familyPhone,
+        targetId: 'INDEX_OAT',
+        targetName: p.name,
+        therapyType: 'OAT',
+        regimen: p.oatTherapy.regimen,
+        remainingStock: p.oatTherapy.remainingStock,
+        currentDose: p.oatTherapy.currentDose,
+        totalDoses: p.oatTherapy.totalDoses,
+        takenToday,
+        hasSmartphone: hasPhone,
+      };
+      if (item.remainingStock <= 5) {
+        lowStockAlerts.push(item);
+      }
+      if (hasPhone && !takenToday) {
+        missedTodayPmo.push(item);
+      }
+    }
+
+    // 2. Evaluasi TPT Anggota Keluarga
+    (p.familyMembers || []).forEach((m) => {
+      if (
+        m.lastFamilySymptomAlert &&
+        m.lastFamilySymptomAlert.severity === 'critical_alert' &&
+        !m.lastFamilySymptomAlert.resolved
+      ) {
+        familyCriticalAlerts.push(m.lastFamilySymptomAlert);
+      }
+
+      const effSt = getEffectiveTptStatus(m);
+      if (effSt === 'on_tpt') {
+        const takenToday = (m.adherenceLogs || []).some((l) => l.date === todayStr);
+        const totalDoses = m.totalDoses || getDefaultTotalDosesForRegimen(m.tptRegimen);
+        const currentDose = m.currentDose ?? 1;
+        const remainingStock = m.remainingStock ?? Math.max(totalDoses - currentDose, 0);
+        const item: PmoStockAlertItem = {
+          patientId: p.id,
+          patientName: p.name,
+          rw: p.rw,
+          familyCode,
+          familyPhone,
+          targetId: m.id,
+          targetName: m.name,
+          therapyType: 'TPT',
+          regimen: m.tptRegimen || '3HP',
+          remainingStock,
+          currentDose,
+          totalDoses,
+          takenToday,
+          hasSmartphone: hasPhone,
+        };
+        if (remainingStock <= 5) {
+          lowStockAlerts.push(item);
+        }
+        if (hasPhone && !takenToday) {
+          missedTodayPmo.push(item);
+        }
+      }
+    });
+  });
+
+  const stratifiedSchoolClusters = analyzeSchoolClusters(filteredTbPatients);
+  const posyanduBalitaGroups = analyzePosyanduBalita(filteredTbPatients);
+
   return {
     totalTbPatients: filteredTbPatients.length,
     allTbPatientsCount: tbPatients.length,
@@ -1240,9 +1347,593 @@ export function computeDashboardAnalytics(
     returnedReferrals,
     activeReferralsCount,
     schoolClusters,
+    stratifiedSchoolClusters,
+    posyanduBalitaGroups,
     jejaringStats,
     sideEffectReports,
+    familyCriticalAlerts,
+    lowStockAlerts,
+    missedTodayPmo,
+    noSmartphoneFamilies,
   };
+}
+
+// =========================================================================
+// MESIN LOGIKA KLINIS PEDIATRIK & KLASTER SEKOLAH (KEMENKES RI)
+// =========================================================================
+
+/**
+ * Memetakan berat badan anak ke pita dosis KDT/TPT Kemenkes RI.
+ */
+export function getPediatricWeightBand(beratKg: number): PediatricWeightBand {
+  if (beratKg < 4) return '< 4 kg (Konsultasi Dokter)';
+  if (beratKg < 8) return '4–7 kg';
+  if (beratKg < 12) return '8–11 kg';
+  if (beratKg < 16) return '12–15 kg';
+  if (beratKg < 25) return '16–24 kg';
+  return '≥ 25 kg';
+}
+
+function sortWeightHistoryChronological(
+  riwayatBeratBadan?: WeightHistoryEntry[]
+): WeightHistoryEntry[] {
+  if (!Array.isArray(riwayatBeratBadan) || riwayatBeratBadan.length === 0) return [];
+  return [...riwayatBeratBadan]
+    .filter((entry) => typeof entry.beratKg === 'number' && !Number.isNaN(entry.beratKg) && entry.beratKg > 0)
+    .sort((a, b) => a.tanggal.localeCompare(b.tanggal));
+}
+
+/**
+ * Mengecek perpindahan pita dosis KDT/TPT berdasarkan 2 pencatatan BB terakhir.
+ */
+export function checkDoseAdjustmentAlert(
+  riwayatBeratBadan?: WeightHistoryEntry[]
+): DoseAdjustmentResult {
+  const sorted = sortWeightHistoryChronological(riwayatBeratBadan);
+  if (sorted.length === 0) {
+    return {
+      currentBand: null,
+      previousBand: null,
+      needsDoseAdjustment: false,
+      message: null,
+    };
+  }
+  const latest = sorted[sorted.length - 1];
+  const currentBand = getPediatricWeightBand(latest.beratKg);
+  if (sorted.length < 2) {
+    return {
+      currentBand,
+      previousBand: null,
+      needsDoseAdjustment: false,
+      message: null,
+    };
+  }
+  const prev = sorted[sorted.length - 2];
+  const previousBand = getPediatricWeightBand(prev.beratKg);
+  const changed = previousBand !== currentBand;
+
+  return {
+    currentBand,
+    previousBand,
+    needsDoseAdjustment: changed,
+    message: changed
+      ? `Perubahan Pita Dosis: ${previousBand} → ${currentBand} — Cek ulang dosis KDT/TPT`
+      : null,
+  };
+}
+
+/**
+ * Mengevaluasi weight faltering (BB turun atau tidak naik 2 penimbangan berturut-turut).
+ */
+export function evaluateWeightFaltering(
+  riwayatBeratBadan?: WeightHistoryEntry[]
+): WeightFalteringResult {
+  const sorted = sortWeightHistoryChronological(riwayatBeratBadan);
+  const neutralNormal =
+    'Pertumbuhan berat badan sesuai pemantauan — teruskan kunjungan Posyandu rutin.';
+  const neutralFaltering =
+    'Berat badan belum naik sesuai target — Mohon ingatkan orang tua untuk kontrol tumbuh kembang & gizi ke Puskesmas Ciracas';
+
+  if (sorted.length < 2) {
+    return {
+      status: 'insufficient_data',
+      latestKg: sorted.length === 1 ? sorted[0].beratKg : null,
+      deltaLastKg: null,
+      message: 'Belum cukup data penimbangan (butuh minimal 2 catatan BB).',
+      neutralPosyanduMessage: neutralNormal,
+    };
+  }
+
+  const n = sorted.length;
+  const latest = sorted[n - 1].beratKg;
+  const prev = sorted[n - 2].beratKg;
+  const deltaLast = Number((latest - prev).toFixed(2));
+
+  const dropped = latest < prev;
+  const flatTwoIntervals =
+    n >= 3 && latest - prev <= 0 && prev - sorted[n - 3].beratKg <= 0;
+
+  if (dropped || flatTwoIntervals) {
+    return {
+      status: 'red_flag_faltering',
+      latestKg: latest,
+      deltaLastKg: deltaLast,
+      message: 'Waspada BB Turun / Tidak Naik 2 Bulan (Evaluasi TB Aktif / Gagal TPT)',
+      neutralPosyanduMessage: neutralFaltering,
+    };
+  }
+
+  return {
+    status: 'normal',
+    latestKg: latest,
+    deltaLastKg: deltaLast,
+    message: `Tren berat badan baik (+${deltaLast} kg dibanding penimbangan sebelumnya).`,
+    neutralPosyanduMessage: neutralNormal,
+  };
+}
+
+function normalizeSchoolKey(name: string): string {
+  return name.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+/**
+ * Mengelompokkan pasien indeks & kontak usia 4–18 tahun berdasarkan sekolah dan melakukan stratifikasi risiko klaster.
+ */
+export function analyzeSchoolClusters(patients: IndexPatient[]): SchoolClusterStratifiedGroup[] {
+  const groups = new Map<
+    string,
+    {
+      namaSekolah: string;
+      sekolahId?: string;
+      members: SchoolClusterMemberItem[];
+      penjaringanTriggered: boolean;
+      penjaringanDate?: string;
+      penjaringanConfirmedDate?: string;
+      penjaringanReadyCount?: number;
+      primaryPatientId: string;
+    }
+  >();
+
+  const ensureGroup = (
+    rawName: string,
+    patientId: string,
+    sekolahId?: string,
+    penjaringan?: {
+      triggered?: boolean;
+      date?: string;
+      confirmedDate?: string;
+      readyCount?: number;
+    }
+  ) => {
+    const cleaned = rawName.trim();
+    const key = normalizeSchoolKey(cleaned);
+    let entry = groups.get(key);
+    if (!entry) {
+      entry = {
+        namaSekolah: cleaned,
+        sekolahId,
+        members: [],
+        penjaringanTriggered: Boolean(penjaringan?.triggered),
+        penjaringanDate: penjaringan?.date,
+        penjaringanConfirmedDate: penjaringan?.confirmedDate,
+        penjaringanReadyCount: penjaringan?.readyCount,
+        primaryPatientId: patientId,
+      };
+      groups.set(key, entry);
+    } else {
+      if (!entry.sekolahId && sekolahId) entry.sekolahId = sekolahId;
+      if (penjaringan?.triggered) entry.penjaringanTriggered = true;
+      if (penjaringan?.date && !entry.penjaringanDate) entry.penjaringanDate = penjaringan.date;
+      if (penjaringan?.confirmedDate) {
+        entry.penjaringanConfirmedDate = penjaringan.confirmedDate;
+      }
+      if (penjaringan?.readyCount !== undefined) {
+        entry.penjaringanReadyCount = penjaringan.readyCount;
+      }
+    }
+    return entry;
+  };
+
+  patients.forEach((p) => {
+    if (p.isSchoolCloseContactEmr) return;
+
+    // 1. Pasien Indeks usia 4–18 tahun yang memiliki data sekolah
+    const idxSchool = p.namaSekolah || (p.age >= 4 && p.age <= 18 ? p.schoolName : '');
+    if (p.age >= 4 && p.age <= 18 && idxSchool && idxSchool.trim()) {
+      const grp = ensureGroup(idxSchool, p.id, p.sekolahId, {
+        triggered: p.penjaringanSekolahTriggered,
+        date: p.penjaringanSekolahDate,
+        confirmedDate: p.penjaringanSekolahConfirmedDate,
+        readyCount: p.penjaringanSekolahReadyCount,
+      });
+      grp.members.push({
+        patientId: p.id,
+        memberId: 'INDEX',
+        name: p.name,
+        age: p.age,
+        kelas: p.kelas || 'Belum diisi',
+        jenjang: p.jenjangPendidikan || (p.age >= 12 ? 'SMP/MTs' : 'SD/MI'),
+        isActiveTb: true,
+        tipeKasusTbAnak: p.tipeKasusTbAnak || (p.age >= 10 ? 'tb_paru_bakteriologis' : 'tb_paru_klinis'),
+        tptStatusLabel: 'Pasien TB Aktif (OAT)',
+        rw: p.rw,
+      });
+    }
+
+    // 2. Anggota keluarga usia 4–18 tahun yang memiliki data sekolah
+    (p.familyMembers || []).forEach((m) => {
+      if (m.age < 4 || m.age > 18) return;
+      const memberSchool = m.namaSekolah || '';
+      if (!memberSchool.trim()) return;
+
+      const isActiveTb =
+        getEffectiveDiagnosticResult(m) === 'positive_active_tb' ||
+        m.excludedActiveTB ||
+        m.tptStatus === 'failed_active_tb';
+      const effSt = getEffectiveTptStatus(m);
+
+      const grp = ensureGroup(memberSchool, p.id, m.sekolahId || p.sekolahId, {
+        triggered: m.penjaringanSekolahTriggered || p.penjaringanSekolahTriggered,
+        date: m.penjaringanSekolahDate || p.penjaringanSekolahDate,
+        confirmedDate: p.penjaringanSekolahConfirmedDate,
+        readyCount: p.penjaringanSekolahReadyCount,
+      });
+
+      grp.members.push({
+        patientId: p.id,
+        memberId: m.id,
+        name: m.name,
+        age: m.age,
+        kelas: m.kelas || 'Belum diisi',
+        jenjang: m.jenjangPendidikan || (m.age >= 12 ? 'SMP/MTs' : 'SD/MI'),
+        isActiveTb,
+        tipeKasusTbAnak: isActiveTb
+          ? m.tipeKasusTbAnak || (m.age >= 10 ? 'tb_paru_bakteriologis' : 'tb_paru_klinis')
+          : undefined,
+        tptStatusLabel: isActiveTb ? 'TB Aktif (OAT)' : getTptOutcomeLabel(effSt),
+        rw: p.rw,
+      });
+    });
+  });
+
+  const result: SchoolClusterStratifiedGroup[] = [];
+  groups.forEach((grp, normalizedKey) => {
+    const activeMembers = grp.members.filter((m) => m.isActiveTb);
+    const contactTptCount = grp.members.length - activeMembers.length;
+    const activeTbCount = activeMembers.length;
+
+    const hasBakteriologis = activeMembers.some(
+      (m) => m.tipeKasusTbAnak === 'tb_paru_bakteriologis'
+    );
+    const hasAdolescentPulmonary = activeMembers.some(
+      (m) => m.age >= 10 && m.tipeKasusTbAnak !== 'tb_ekstraparu'
+    );
+
+    const isHigh = hasBakteriologis || hasAdolescentPulmonary || activeTbCount >= 2;
+    const priority: 'TINGGI' | 'SEDANG' = isHigh ? 'TINGGI' : 'SEDANG';
+
+    let priorityReason =
+      'Pemantauan Pasif & Cari Sumber Dewasa (Kasus TB anak pausibasiler <10 thn atau kontak serumah).';
+    if (activeTbCount >= 2) {
+      priorityReason = `Terdeteksi ${activeTbCount} kasus TB Aktif di sekolah yang sama — wajib investigasi ruang kelas.`;
+    } else if (hasBakteriologis) {
+      priorityReason =
+        'Terdapat siswa dengan TB Paru Bakteriologis (TCM/BTA Positif) — risiko penularan ruang kelas tinggi.';
+    } else if (hasAdolescentPulmonary) {
+      priorityReason =
+        'Terdapat pasien TB Paru remaja usia ≥ 10 tahun (SMP/SMA) — berpotensi menular di ruang kelas.';
+    }
+
+    const classesAffected = Array.from(
+      new Set(grp.members.map((m) => m.kelas).filter((k) => k && k !== 'Belum diisi'))
+    );
+
+    const matchedPic =
+      (grp.sekolahId ? JEJARING_CONTACTS.find((c) => c.id === grp.sekolahId) : undefined) ||
+      JEJARING_CONTACTS.find(
+        (c) =>
+          c.sumberJejaring === 'Sekolah / UKS' &&
+          normalizeSchoolKey(c.namaUnit) === normalizedKey
+      );
+
+    result.push({
+      normalizedKey,
+      namaSekolah: grp.namaSekolah,
+      sekolahId: grp.sekolahId || matchedPic?.id,
+      pic: matchedPic,
+      priority,
+      priorityReason,
+      activeTbCount,
+      contactTptCount,
+      classesAffected,
+      members: grp.members,
+      penjaringanTriggered: grp.penjaringanTriggered,
+      penjaringanDate: grp.penjaringanDate,
+      penjaringanConfirmedDate: grp.penjaringanConfirmedDate,
+      penjaringanReadyCount: grp.penjaringanReadyCount,
+      primaryPatientId: grp.primaryPatientId,
+    });
+  });
+
+  // Prioritaskan TINGGI di paling atas
+  result.sort((a, b) => {
+    if (a.priority !== b.priority) return a.priority === 'TINGGI' ? -1 : 1;
+    return b.activeTbCount - a.activeTbCount;
+  });
+
+  return result;
+}
+
+/**
+ * Mengelompokkan seluruh balita (< 5 tahun) per unit Posyandu beserta alert pita dosis, weight faltering, dan status BCG.
+ */
+export function analyzePosyanduBalita(patients: IndexPatient[]): PosyanduGroupSummary[] {
+  const items: PosyanduBalitaItem[] = [];
+
+  patients.forEach((p) => {
+    if (p.isSchoolCloseContactEmr) return;
+
+    const resolvePosyanduName = (
+      unitId?: string,
+      explicitName?: string,
+      fallbackSumber?: SumberJejaring
+    ) => {
+      if (explicitName && explicitName.trim()) return explicitName.trim();
+      if (unitId) {
+        const found = JEJARING_CONTACTS.find((c) => c.id === unitId);
+        if (found) return found.namaUnit;
+      }
+      if (fallbackSumber === 'Posyandu' && p.jejaringContactId) {
+        const found = JEJARING_CONTACTS.find((c) => c.id === p.jejaringContactId);
+        if (found) return found.namaUnit;
+      }
+      return 'Belum Terdaftar Posyandu';
+    };
+
+    const buildHistory = (
+      history?: WeightHistoryEntry[],
+      weightKg?: number
+    ): WeightHistoryEntry[] => {
+      const sorted = sortWeightHistoryChronological(history);
+      if (sorted.length > 0) return sorted;
+      if (typeof weightKg === 'number' && weightKg > 0) {
+        return [
+          {
+            id: 'WB-CURR',
+            tanggal: p.diagnosisDate || '2026-11-01',
+            beratKg: weightKg,
+            dicatatOleh: 'Nakes',
+          },
+        ];
+      }
+      return [];
+    };
+
+    // 1. Jika pasien indeks sendiri adalah balita (< 5 th)
+    if (p.age < 5) {
+      const hist = buildHistory(p.riwayatBeratBadan, p.oatTherapy?.weightKg);
+      const doseAlert = checkDoseAdjustmentAlert(hist);
+      const faltering = evaluateWeightFaltering(hist);
+      const latestKg = hist.length > 0 ? hist[hist.length - 1].beratKg : null;
+      const namaPosyandu = resolvePosyanduName(p.posyanduId, p.namaPosyandu, p.sumberJejaring);
+
+      items.push({
+        patientId: p.id,
+        patientName: p.name,
+        memberId: 'INDEX',
+        name: p.name,
+        age: p.age,
+        rw: p.rw,
+        posyanduId: p.posyanduId,
+        namaPosyandu,
+        statusBcg: (p.statusBcg || 'tidak_tahu') as BcgStatus,
+        latestWeightKg: latestKg,
+        weightBand: latestKg !== null ? getPediatricWeightBand(latestKg) : null,
+        doseAlert,
+        faltering,
+        riwayatBeratBadan: hist,
+        posyanduMonitoringRequested: Boolean(p.posyanduMonitoringRequested),
+        kaderConsentGiven: Boolean(p.kaderConsentGiven),
+      });
+    }
+
+    // 2. Anggota keluarga balita (< 5 th)
+    (p.familyMembers || []).forEach((m) => {
+      if (m.age >= 5) return;
+      const hist = buildHistory(m.riwayatBeratBadan, m.weightKg);
+      const doseAlert = checkDoseAdjustmentAlert(hist);
+      const faltering = evaluateWeightFaltering(hist);
+      const latestKg = hist.length > 0 ? hist[hist.length - 1].beratKg : null;
+      const namaPosyandu = resolvePosyanduName(
+        m.posyanduId || p.posyanduId,
+        m.namaPosyandu || p.namaPosyandu,
+        p.sumberJejaring
+      );
+
+      items.push({
+        patientId: p.id,
+        patientName: p.name,
+        memberId: m.id,
+        name: m.name,
+        age: m.age,
+        rw: p.rw,
+        posyanduId: m.posyanduId || (p.sumberJejaring === 'Posyandu' ? p.jejaringContactId : undefined),
+        namaPosyandu,
+        statusBcg: (m.statusBcg || 'tidak_tahu') as BcgStatus,
+        latestWeightKg: latestKg,
+        weightBand: latestKg !== null ? getPediatricWeightBand(latestKg) : null,
+        doseAlert,
+        faltering,
+        riwayatBeratBadan: hist,
+        posyanduMonitoringRequested: Boolean(m.posyanduMonitoringRequested),
+        kaderConsentGiven: Boolean(p.kaderConsentGiven),
+      });
+    });
+  });
+
+  const grouped = new Map<string, PosyanduGroupSummary>();
+  items.forEach((item) => {
+    const key = normalizeSchoolKey(item.namaPosyandu);
+    let grp = grouped.get(key);
+    if (!grp) {
+      const pic =
+        (item.posyanduId ? JEJARING_CONTACTS.find((c) => c.id === item.posyanduId) : undefined) ||
+        JEJARING_CONTACTS.find(
+          (c) =>
+            c.sumberJejaring === 'Posyandu' &&
+            normalizeSchoolKey(c.namaUnit) === key
+        );
+      grp = {
+        namaPosyandu: item.namaPosyandu,
+        posyanduId: item.posyanduId || pic?.id,
+        pic,
+        totalBalita: 0,
+        doseAlertCount: 0,
+        falteringCount: 0,
+        belumBcgCount: 0,
+        items: [],
+      };
+      grouped.set(key, grp);
+    }
+    grp.items.push(item);
+    grp.totalBalita += 1;
+    if (item.doseAlert.needsDoseAdjustment) grp.doseAlertCount += 1;
+    if (item.faltering.status === 'red_flag_faltering') grp.falteringCount += 1;
+    if (item.statusBcg === 'belum') grp.belumBcgCount += 1;
+  });
+
+  return Array.from(grouped.values()).sort((a, b) => {
+    const aUrgent = a.falteringCount * 3 + a.doseAlertCount * 2 + a.belumBcgCount;
+    const bUrgent = b.falteringCount * 3 + b.doseAlertCount * 2 + b.belumBcgCount;
+    return bUrgent - aUrgent;
+  });
+}
+
+/**
+ * Template pesan WhatsApp NETRAL bebas stigma untuk Pembina UKS (tanpa menyebut TB / nama pasien).
+ */
+export function buildNeutralSchoolUksWhatsAppMessage(params: {
+  picName: string;
+  namaSekolah: string;
+  classesAffected: string[];
+  targetDate?: string;
+}): string {
+  const classText =
+    params.classesAffected.length > 0 ? params.classesAffected.join(', ') : 'kelas sasaran';
+  const dateText = params.targetDate
+    ? `Rencana pelaksanaan: *${formatDateIndo(params.targetDate)}*`
+    : 'Mohon kesediaan Bapak/Ibu menentukan tanggal pelaksanaan yang sesuai jadwal sekolah';
+
+  return `Yth. ${params.picName} (Pembina UKS ${params.namaSekolah}),
+
+Salam sehat dari Tim UKS ${PUSKESMAS_NAME}.
+Kami ingin mengoordinasikan pelaksanaan *Program Penjaringan Kesehatan Berkala Sekolah* bagi siswa di *${params.namaSekolah}* (fokus: *${classText}*).
+
+${dateText}.
+Mohon bantuannya untuk mengonfirmasi tanggal pelaksanaan serta perkiraan jumlah siswa yang siap hadir melalui Portal UKS *SI-PITA CIRACAS*.
+
+Terima kasih atas sinergi menjaga kesehatan peserta didik. 🙏`;
+}
+
+export function getDefaultTotalDosesForRegimen(regimen: string): number {
+  if (!regimen) return 90;
+  if (regimen.includes('3HP')) return 12;
+  if (regimen.includes('3HR')) return 90;
+  if (regimen.includes('6H') || regimen.includes('6Lfx')) return 180;
+  return 90;
+}
+
+export function hasTakenMedicationToday(logs?: AdherenceLogEntry[]): boolean {
+  if (!Array.isArray(logs) || logs.length === 0) return false;
+  const today = getTodayDateStr();
+  return logs.some((l) => l.date === today);
+}
+
+export function buildFamilyPmoInviteMessage(
+  patient: IndexPatient,
+  originUrl?: string
+): string {
+  const base =
+    originUrl ||
+    (typeof window !== 'undefined' ? window.location.origin : 'https://si-pita-ciracas.vercel.app');
+  const code = patient.familyCode || 'CIRACAS-01';
+  const pin = patient.familyPin || '1234';
+  const link = `${base}/keluarga?kode=${encodeURIComponent(code)}`;
+
+  return `Yth. Keluarga ${patient.name} (${patient.rw}),
+
+Salam sehat dari *${PUSKESMAS_NAME}* (*SI-PITA CIRACAS*).
+Berikut tautan pribadi *Portal Pasien & Keluarga (PMO Mandiri)* untuk mencatat jadwal minum obat harian (OAT & TPT) seluruh anggota rumah dalam 1 aplikasi tanpa password rumit:
+
+🔗 Tautan Portal: ${link}
+🏷️ Kode Keluarga: *${code}*
+🔐 PIN Akses (4 Angka): *${pin}*
+
+Cukup klik tautan di atas, masukkan PIN *${pin}*, konfirmasi anggota rumah & berat badan, lalu tekan tombol hijau besar setiap selesai minum obat. Terima kasih! 🙏`;
+}
+
+export function buildFamilyPmoReminderMessage(item: PmoStockAlertItem): string {
+  const stockLine =
+    item.remainingStock <= 5
+      ? `Sisa obat di rumah tinggal *${item.remainingStock} dosis/butir* — mohon segera jadwalkan pengambilan obat gratis ke Poli TB ${PUSKESMAS_NAME}.`
+      : `Mohon jangan lupa minum obat hari ini dan menekan tombol hijau "Sudah Minum Obat Hari Ini" di Portal Keluarga SI-PITA CIRACAS.`;
+
+  return `Yth. Keluarga ${item.patientName} (Kode: ${item.familyCode}),
+
+Salam sehat dari Tim TB *${PUSKESMAS_NAME}*.
+Pengingat untuk *${item.targetName}* (${item.therapyType} — ${item.regimen}, dosis ke-${item.currentDose} dari ${item.totalDoses}):
+${stockLine}
+
+Jika ada keluhan (mual, mata kuning, penglihatan buram), segera laporkan di Portal Keluarga atau datang ke ${PUSKESMAS_NAME}. Terima kasih! 🙏`;
+}
+
+export function downloadMedicationIcs(params: {
+  name: string;
+  therapyType: 'OAT' | 'TPT';
+  regimen: string;
+  remainingStock: number;
+}): void {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  const isWeekly = params.regimen.includes('3HP');
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const ymd = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}`;
+  const stamp = `${ymd}T070000`;
+  const endStamp = `${ymd}T071500`;
+  const rrule = isWeekly ? 'FREQ=WEEKLY;COUNT=12' : 'FREQ=DAILY;COUNT=30';
+
+  const icsLines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//SI-PITA CIRACAS//Puskesmas Kecamatan Ciracas//ID',
+    'CALSCALE:GREGORIAN',
+    'BEGIN:VEVENT',
+    `UID:sipita-${Date.now()}@puskesmas-ciracas.id`,
+    `DTSTAMP:${stamp}`,
+    `DTSTART:${stamp}`,
+    `DTEND:${endStamp}`,
+    `RRULE:${rrule}`,
+    `SUMMARY:Minum Obat ${params.therapyType} (${params.regimen}) - ${params.name}`,
+    `DESCRIPTION:Pengingat minum obat SI-PITA CIRACAS (Puskesmas Kecamatan Ciracas). Sisa obat tercatat: ${params.remainingStock} dosis. Jangan lupa tekan tombol SUDAH MINUM OBAT di Portal Keluarga.`,
+    'BEGIN:VALARM',
+    'ACTION:DISPLAY',
+    `DESCRIPTION:Waktunya minum obat ${params.therapyType} untuk ${params.name}`,
+    'TRIGGER:-PT15M',
+    'END:VALARM',
+    'END:VEVENT',
+    'END:VCALENDAR',
+  ].join('\r\n');
+
+  const blob = new Blob([icsLines], { type: 'text/calendar;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  const safeName = params.name.replace(/[^a-zA-Z0-9]+/g, '_');
+  link.setAttribute('download', `Jadwal_Obat_${params.therapyType}_${safeName}_SIPITA.ics`);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
 }
 
 export function buildSchoolKaderWhatsAppMessage(params: {

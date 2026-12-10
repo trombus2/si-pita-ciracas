@@ -1,19 +1,23 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Building2, FlaskConical, X } from 'lucide-react';
+import { Baby, Building2, FlaskConical, GraduationCap, Scale, X } from 'lucide-react';
 import {
   JEJARING_CONTACTS,
   JEJARING_OPTIONS,
   RW_LIST,
 } from '@/data/mockData';
 import type {
+  BcgStatus,
   Gender,
   GeneXpertResult,
+  JenjangPendidikan,
   NewGeneXpertForm,
   RwCode,
   SumberJejaring,
+  TipeKasusTbAnak,
 } from '@/types/tpt';
+import { getPediatricWeightBand } from '@/utils/tptEngine';
 import { useTpt } from '@/context/TptContext';
 
 interface GeneXpertModalProps {
@@ -31,7 +35,19 @@ const DEFAULT_FORM: NewGeneXpertForm = {
   geneXpertResult: 'MTB Detected - Rifampisin Sensitif',
   sumberJejaring: 'Puskesmas Induk',
   jejaringContactId: 'JC-PKM-01',
+  weightKg: '',
+  posyanduId: 'JC-POS-01',
+  namaPosyandu: '',
+  statusBcg: 'sudah',
+  sekolahId: 'JC-UKS-01',
+  namaSekolah: '',
+  jenjangPendidikan: 'SD/MI',
+  kelas: '',
+  tipeKasusTbAnak: 'tb_paru_bakteriologis',
 };
+
+const POSYANDU_LIST = JEJARING_CONTACTS.filter((c) => c.sumberJejaring === 'Posyandu');
+const SEKOLAH_LIST = JEJARING_CONTACTS.filter((c) => c.sumberJejaring === 'Sekolah / UKS');
 
 export function GeneXpertModal({ open, onClose }: GeneXpertModalProps) {
   const { createGeneXpertPatient, openPatientDetail, showToast } = useTpt();
@@ -55,8 +71,15 @@ export function GeneXpertModal({ open, onClose }: GeneXpertModalProps) {
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const ageNum = Number(form.age);
-    if (!form.name.trim() || !form.address.trim() || Number.isNaN(ageNum) || ageNum <= 0) {
-      showToast('Mohon lengkapi nama pasien, usia yang valid, dan alamat rumah.', 'warning');
+    if (
+      !form.name.trim() ||
+      !form.address.trim() ||
+      form.age === '' ||
+      Number.isNaN(ageNum) ||
+      ageNum < 0 ||
+      ageNum > 120
+    ) {
+      showToast('Mohon lengkapi nama pasien, usia yang valid (0–120), dan alamat rumah.', 'warning');
       return;
     }
     const created = createGeneXpertPatient(form);
@@ -66,6 +89,14 @@ export function GeneXpertModal({ open, onClose }: GeneXpertModalProps) {
       openPatientDetail(created.id);
     }
   };
+
+  const ageNum = form.age !== '' ? Number(form.age) : null;
+  const isBalita = ageNum !== null && !Number.isNaN(ageNum) && ageNum >= 0 && ageNum < 5;
+  const isSchoolAge = ageNum !== null && !Number.isNaN(ageNum) && ageNum >= 5 && ageNum <= 18;
+  const isPaudOption = ageNum === 4;
+  const parsedWeight = form.weightKg ? Number(form.weightKg) : NaN;
+  const weightBand =
+    !Number.isNaN(parsedWeight) && parsedWeight > 0 ? getPediatricWeightBand(parsedWeight) : null;
 
   return (
     <div className="fixed inset-0 z-50 bg-[#0F172A]/60 flex items-center justify-center p-4">
@@ -125,7 +156,7 @@ export function GeneXpertModal({ open, onClose }: GeneXpertModalProps) {
                 <input
                   type="number"
                   required
-                  min={1}
+                  min={0}
                   max={120}
                   value={form.age}
                   onChange={(e) => setForm({ ...form, age: e.target.value })}
@@ -233,6 +264,236 @@ export function GeneXpertModal({ open, onClose }: GeneXpertModalProps) {
                 className="w-full px-3.5 py-2.5 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-sm text-[#0F172A] focus:outline-none focus:border-[#0F766E]"
               />
             </div>
+
+            {/* BLOK KONDISIONAL BALITA (< 5 TAHUN) */}
+            {isBalita && (
+              <div className="sm:col-span-2 bg-[#ECFDF5] border-2 border-[#6EE7B7] rounded-2xl p-4 space-y-3">
+                <p className="text-xs font-bold text-[#059669] flex items-center gap-1.5 uppercase tracking-wider">
+                  <Baby className="w-4 h-4" />
+                  Data Balita &amp; Posyandu (Usia &lt; 5 Tahun)
+                </p>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-bold text-[#0F172A] mb-1">
+                      Terdaftar di Posyandu Mana
+                    </label>
+                    <select
+                      aria-label="Pilih Posyandu Balita"
+                      value={form.posyanduId || 'JC-POS-01'}
+                      onChange={(e) => setForm({ ...form, posyanduId: e.target.value })}
+                      className="w-full px-3 py-2 bg-[#FFFFFF] border border-[#A7F3D0] rounded-xl text-xs font-semibold text-[#0F172A] cursor-pointer"
+                    >
+                      {POSYANDU_LIST.map((pos) => (
+                        <option key={pos.id} value={pos.id}>
+                          {pos.namaUnit} ({pos.wilayahRw})
+                        </option>
+                      ))}
+                      <option value="MANUAL">Luar Ciracas / Posyandu Lainnya (Ketik Manual)</option>
+                    </select>
+                    {form.posyanduId === 'MANUAL' && (
+                      <input
+                        type="text"
+                        placeholder="Ketik nama Posyandu..."
+                        value={form.namaPosyandu || ''}
+                        onChange={(e) => setForm({ ...form, namaPosyandu: e.target.value })}
+                        className="mt-2 w-full px-3 py-2 bg-[#FFFFFF] border border-[#A7F3D0] rounded-xl text-xs text-[#0F172A]"
+                      />
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-[#0F172A] mb-1">
+                      Status Imunisasi BCG
+                    </label>
+                    <select
+                      aria-label="Status Imunisasi BCG"
+                      value={form.statusBcg || 'tidak_tahu'}
+                      onChange={(e) =>
+                        setForm({ ...form, statusBcg: e.target.value as BcgStatus })
+                      }
+                      className="w-full px-3 py-2 bg-[#FFFFFF] border border-[#A7F3D0] rounded-xl text-xs font-semibold text-[#0F172A] cursor-pointer"
+                    >
+                      <option value="sudah">Sudah BCG</option>
+                      <option value="belum">Belum BCG</option>
+                      <option value="tidak_tahu">Tidak Tahu</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-[#0F172A] mb-1">
+                      Berat Badan Saat Ini (kg)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={40}
+                      step="0.1"
+                      placeholder="Contoh: 8.5"
+                      value={form.weightKg || ''}
+                      onChange={(e) => setForm({ ...form, weightKg: e.target.value })}
+                      className="w-full px-3 py-2 bg-[#FFFFFF] border border-[#A7F3D0] rounded-xl text-xs font-bold text-[#0F172A]"
+                    />
+                  </div>
+                </div>
+
+                {weightBand && (
+                  <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#FFFFFF] border border-[#059669] text-[11px] font-bold text-[#059669]">
+                    <Scale className="w-3.5 h-3.5" />
+                    Pita Dosis Kemenkes RI: {weightBand}
+                  </div>
+                )}
+
+                {isPaudOption && (
+                  <div className="pt-2 border-t border-[#A7F3D0] space-y-2">
+                    <label className="block text-xs font-bold text-[#0F172A]">
+                      PAUD / TK (Opsional — Usia 4 Tahun)
+                    </label>
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="text"
+                        placeholder="Nama PAUD / TK"
+                        value={form.namaSekolah || ''}
+                        onChange={(e) =>
+                          setForm({
+                            ...form,
+                            sekolahId: 'MANUAL',
+                            jenjangPendidikan: 'PAUD/TK',
+                            namaSekolah: e.target.value,
+                          })
+                        }
+                        className="px-3 py-2 bg-[#FFFFFF] border border-[#A7F3D0] rounded-xl text-xs text-[#0F172A]"
+                      />
+                      <input
+                        type="text"
+                        placeholder="Kelas (mis. TK A)"
+                        value={form.kelas || ''}
+                        onChange={(e) => setForm({ ...form, kelas: e.target.value })}
+                        className="px-3 py-2 bg-[#FFFFFF] border border-[#A7F3D0] rounded-xl text-xs text-[#0F172A]"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* BLOK KONDISIONAL PENDIDIKAN / SEKOLAH (5–18 TAHUN) */}
+            {isSchoolAge && (
+              <div className="sm:col-span-2 bg-[#FFFBEB] border-2 border-[#FCD34D] rounded-2xl p-4 space-y-3">
+                <p className="text-xs font-bold text-[#B45309] flex items-center gap-1.5 uppercase tracking-wider">
+                  <GraduationCap className="w-4 h-4" />
+                  Data Pendidikan / Sekolah &amp; Stratifikasi Klaster (Usia 5–18 Tahun)
+                </p>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-bold text-[#0F172A] mb-1">
+                      Bersekolah di Mana
+                    </label>
+                    <select
+                      aria-label="Pilih Sekolah Pasien"
+                      value={form.sekolahId || 'JC-UKS-01'}
+                      onChange={(e) => setForm({ ...form, sekolahId: e.target.value })}
+                      className="w-full px-3 py-2 bg-[#FFFFFF] border border-[#FDE68A] rounded-xl text-xs font-semibold text-[#0F172A] cursor-pointer"
+                    >
+                      {SEKOLAH_LIST.map((sch) => (
+                        <option key={sch.id} value={sch.id}>
+                          {sch.namaUnit} ({sch.wilayahRw})
+                        </option>
+                      ))}
+                      <option value="MANUAL">Luar Ciracas / Sekolah Lainnya (Ketik Manual)</option>
+                    </select>
+                    {form.sekolahId === 'MANUAL' && (
+                      <input
+                        type="text"
+                        placeholder="Ketik nama sekolah..."
+                        value={form.namaSekolah || ''}
+                        onChange={(e) => setForm({ ...form, namaSekolah: e.target.value })}
+                        className="mt-2 w-full px-3 py-2 bg-[#FFFFFF] border border-[#FDE68A] rounded-xl text-xs text-[#0F172A]"
+                      />
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-[#0F172A] mb-1">Jenjang</label>
+                    <select
+                      aria-label="Jenjang Pendidikan"
+                      value={form.jenjangPendidikan || 'SD/MI'}
+                      onChange={(e) =>
+                        setForm({
+                          ...form,
+                          jenjangPendidikan: e.target.value as JenjangPendidikan,
+                        })
+                      }
+                      className="w-full px-3 py-2 bg-[#FFFFFF] border border-[#FDE68A] rounded-xl text-xs font-semibold text-[#0F172A] cursor-pointer"
+                    >
+                      <option value="PAUD/TK">PAUD/TK</option>
+                      <option value="SD/MI">SD/MI</option>
+                      <option value="SMP/MTs">SMP/MTs</option>
+                      <option value="SMA/SMK/MA">SMA/SMK/MA</option>
+                      <option value="Pesantren/Lainnya">Pesantren/Lainnya</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-[#0F172A] mb-1">Kelas</label>
+                    <input
+                      type="text"
+                      placeholder="Contoh: Kelas 8A"
+                      value={form.kelas || ''}
+                      onChange={(e) => setForm({ ...form, kelas: e.target.value })}
+                      className="w-full px-3 py-2 bg-[#FFFFFF] border border-[#FDE68A] rounded-xl text-xs text-[#0F172A]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-[#0F172A] mb-1">
+                      Tipe Kasus TB Anak/Remaja
+                    </label>
+                    <select
+                      aria-label="Tipe Kasus TB Anak"
+                      value={form.tipeKasusTbAnak || 'tb_paru_bakteriologis'}
+                      onChange={(e) =>
+                        setForm({
+                          ...form,
+                          tipeKasusTbAnak: e.target.value as TipeKasusTbAnak,
+                        })
+                      }
+                      className="w-full px-3 py-2 bg-[#FFFFFF] border border-[#FDE68A] rounded-xl text-xs font-semibold text-[#0F172A] cursor-pointer"
+                    >
+                      <option value="tb_paru_bakteriologis">
+                        TB Paru Bakteriologis (TCM/BTA +)
+                      </option>
+                      <option value="tb_paru_klinis">TB Paru Klinis (Pausibasiler)</option>
+                      <option value="tb_ekstraparu">TB Ekstraparu (Non-Menular)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-[#0F172A] mb-1">
+                      Berat Badan Saat Ini (kg)
+                    </label>
+                    <input
+                      type="number"
+                      min={5}
+                      max={150}
+                      step="0.5"
+                      placeholder="Contoh: 42"
+                      value={form.weightKg || ''}
+                      onChange={(e) => setForm({ ...form, weightKg: e.target.value })}
+                      className="w-full px-3 py-2 bg-[#FFFFFF] border border-[#FDE68A] rounded-xl text-xs font-bold text-[#0F172A]"
+                    />
+                  </div>
+                </div>
+
+                {weightBand && (
+                  <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#FFFFFF] border border-[#D97706] text-[11px] font-bold text-[#B45309]">
+                    <Scale className="w-3.5 h-3.5" />
+                    Pita Dosis Kemenkes RI: {weightBand}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="pt-2 flex justify-end gap-2.5">

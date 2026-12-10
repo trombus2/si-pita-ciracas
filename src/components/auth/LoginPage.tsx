@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
+import Link from 'next/link';
 import {
   AlertCircle,
   Baby,
@@ -8,6 +9,7 @@ import {
   CheckCircle2,
   ChevronRight,
   GraduationCap,
+  HeartHandshake,
   KeyRound,
   Stethoscope,
   Users,
@@ -22,14 +24,17 @@ import { useTpt } from '@/context/TptContext';
 import { SipitaLogo } from '@/components/ui/SipitaLogo';
 
 export function LoginPage() {
-  const { login, quickDemoLogin } = useTpt();
+  const { login, quickDemoLogin, loginFamilyByCodePin, quickDemoFamilyLogin } = useTpt();
   const [loginUsername, setLoginUsername] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [loginError, setLoginError] = useState('');
+  const [familyCodeInput, setFamilyCodeInput] = useState('CIRACAS-01');
+  const [familyPinInput, setFamilyPinInput] = useState('');
+  const [familyError, setFamilyError] = useState('');
 
   const kaderAccounts = USER_ACCOUNTS.filter((u) => u.role === 'kader');
-  const posyanduAccount = USER_ACCOUNTS.find((u) => u.role === 'posyandu');
-  const sekolahAccount = USER_ACCOUNTS.find((u) => u.role === 'sekolah');
+  const posyanduAccounts = USER_ACCOUNTS.filter((u) => u.role === 'posyandu');
+  const sekolahAccounts = USER_ACCOUNTS.filter((u) => u.role === 'sekolah');
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -191,8 +196,80 @@ export function LoginPage() {
 
           {/* Akun Demo Cepat */}
           <div className="pt-5 border-t border-[#E2E8F0] space-y-3">
-            <p className="text-xs font-bold uppercase tracking-wider text-[#0F766E]">
-              Isi Akun Demo Cepat (1 Klik Langsung Masuk)
+            {/* Kartu Akses Cepat Portal Pasien & Keluarga (PMO Mandiri) */}
+            <div className="bg-[#ECFDF5] border-2 border-[#6EE7B7] rounded-2xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <HeartHandshake className="w-5 h-5 text-[#059669] shrink-0" />
+                  <div>
+                    <p className="text-sm font-bold text-[#0F172A]">
+                      Portal Pasien &amp; Keluarga (PMO Mandiri)
+                    </p>
+                    <p className="text-[11px] text-[#475569]">
+                      1 Keluarga 1 Aplikasi (OAT + TPT) — Masuk pakai Kode &amp; PIN 4 Angka
+                    </p>
+                  </div>
+                </div>
+                <Link
+                  href="/keluarga"
+                  className="text-xs font-bold text-[#059669] underline hover:text-[#047857]"
+                >
+                  Buka /keluarga →
+                </Link>
+              </div>
+
+              {familyError && (
+                <p className="text-xs font-bold text-[#DC2626] bg-[#FEF2F2] border border-[#FECACA] rounded-lg px-3 py-1.5">
+                  {familyError}
+                </p>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <input
+                  type="text"
+                  aria-label="Kode Keluarga"
+                  value={familyCodeInput}
+                  onChange={(e) => setFamilyCodeInput(e.target.value.toUpperCase())}
+                  placeholder="CIRACAS-01"
+                  className="px-3 py-2 bg-[#FFFFFF] border border-[#A7F3D0] rounded-xl text-xs font-mono font-bold text-[#0F172A]"
+                />
+                <input
+                  type="password"
+                  aria-label="PIN 4 Angka"
+                  inputMode="numeric"
+                  maxLength={4}
+                  value={familyPinInput}
+                  onChange={(e) =>
+                    setFamilyPinInput(e.target.value.replace(/[^0-9]/g, '').slice(0, 4))
+                  }
+                  placeholder="PIN (1234)"
+                  className="px-3 py-2 bg-[#FFFFFF] border border-[#A7F3D0] rounded-xl text-xs font-mono font-bold text-[#0F172A]"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const res = loginFamilyByCodePin(familyCodeInput, familyPinInput);
+                    if (!res.ok) setFamilyError(res.error || 'Kode/PIN tidak sesuai.');
+                    else setFamilyError('');
+                  }}
+                  className="px-3 py-2 rounded-xl bg-[#059669] hover:bg-[#047857] text-[#FFFFFF] text-xs font-bold cursor-pointer"
+                >
+                  Masuk PIN
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => quickDemoFamilyLogin('CIRACAS-01')}
+                className="w-full py-2.5 px-4 rounded-xl bg-[#FFFFFF] hover:bg-[#D1FAE5] border border-[#059669] text-[#059669] text-xs sm:text-sm font-bold flex items-center justify-between cursor-pointer"
+              >
+                <span>🏠 Masuk Demo Keluarga (CIRACAS-01 • PIN: 1234 — OAT + 2 TPT)</span>
+                <ChevronRight className="w-4 h-4 shrink-0" />
+              </button>
+            </div>
+
+            <p className="text-xs font-bold uppercase tracking-wider text-[#0F766E] pt-1">
+              Isi Akun Demo Cepat Petugas (1 Klik Langsung Masuk)
             </p>
 
             <button
@@ -225,48 +302,50 @@ export function LoginPage() {
               </div>
             </div>
 
-            {(posyanduAccount || sekolahAccount) && (
+            {(posyanduAccounts.length > 0 || sekolahAccounts.length > 0) && (
               <div>
                 <p className="text-[11px] font-bold text-[#475569] mb-2">
-                  Akun Jejaring Mitra Puskesmas Kecamatan Ciracas:
+                  Akun Jejaring Mitra Puskesmas Kecamatan Ciracas (Posyandu &amp; UKS Sekolah):
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {posyanduAccount && (
+                  {posyanduAccounts.map((acc) => (
                     <button
+                      key={acc.username}
                       type="button"
-                      onClick={() => quickDemoLogin(posyanduAccount.username)}
+                      onClick={() => quickDemoLogin(acc.username)}
                       className="px-3.5 py-2.5 rounded-xl border border-[#A7F3D0] bg-[#ECFDF5] hover:bg-[#D1FAE5] text-[#0F172A] text-xs font-semibold transition-colors cursor-pointer flex items-center justify-between gap-2 text-left"
                     >
                       <span className="flex items-center gap-2 min-w-0">
                         <Baby className="w-4 h-4 text-[#059669] shrink-0" />
                         <span className="truncate">
-                          <strong className="text-[#059669] block">Jejaring Posyandu</strong>
-                          <span className="text-[11px] text-[#475569]">
-                            {posyanduAccount.name}
-                          </span>
+                          <strong className="text-[#059669] block truncate">
+                            {acc.namaUnit || 'Posyandu Ciracas'}
+                          </strong>
+                          <span className="text-[11px] text-[#475569]">{acc.name}</span>
                         </span>
                       </span>
                       <ChevronRight className="w-4 h-4 text-[#059669] shrink-0" />
                     </button>
-                  )}
-                  {sekolahAccount && (
+                  ))}
+                  {sekolahAccounts.map((acc) => (
                     <button
+                      key={acc.username}
                       type="button"
-                      onClick={() => quickDemoLogin(sekolahAccount.username)}
-                      className="px-3.5 py-2.5 rounded-xl border border-[#FECACA] bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#0F172A] text-xs font-semibold transition-colors cursor-pointer flex items-center justify-between gap-2 text-left"
+                      onClick={() => quickDemoLogin(acc.username)}
+                      className="px-3.5 py-2.5 rounded-xl border border-[#FCD34D] bg-[#FFFBEB] hover:bg-[#FEF3C7] text-[#0F172A] text-xs font-semibold transition-colors cursor-pointer flex items-center justify-between gap-2 text-left"
                     >
                       <span className="flex items-center gap-2 min-w-0">
-                        <GraduationCap className="w-4 h-4 text-[#DC2626] shrink-0" />
+                        <GraduationCap className="w-4 h-4 text-[#D97706] shrink-0" />
                         <span className="truncate">
-                          <strong className="text-[#DC2626] block">Jejaring Sekolah / UKS</strong>
-                          <span className="text-[11px] text-[#475569]">
-                            {sekolahAccount.name}
-                          </span>
+                          <strong className="text-[#B45309] block truncate">
+                            {acc.namaUnit || 'UKS Sekolah Ciracas'}
+                          </strong>
+                          <span className="text-[11px] text-[#475569]">{acc.name}</span>
                         </span>
                       </span>
-                      <ChevronRight className="w-4 h-4 text-[#DC2626] shrink-0" />
+                      <ChevronRight className="w-4 h-4 text-[#D97706] shrink-0" />
                     </button>
-                  )}
+                  ))}
                 </div>
               </div>
             )}

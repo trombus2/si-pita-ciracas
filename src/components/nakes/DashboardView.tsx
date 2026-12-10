@@ -5,19 +5,28 @@ import {
   Activity,
   AlertTriangle,
   ArrowRight,
+  Baby,
   Ban,
   Building2,
   CheckCircle2,
   ClipboardCheck,
   Filter,
+  GraduationCap,
+  HeartHandshake,
   Hospital,
+  Lock,
   MapPin,
   MessageSquare,
   Phone,
+  Pill,
   Plus,
+  Scale,
   School,
+  ShieldAlert,
   ShieldCheck,
+  Smartphone,
   Stethoscope,
+  TrendingDown,
   Users,
   XCircle,
 } from 'lucide-react';
@@ -35,7 +44,12 @@ import {
   YAxis,
 } from 'recharts';
 import { KADER_DIRECTORY, RW_LIST } from '@/data/mockData';
-import type { RwCode } from '@/types/tpt';
+import type { PmoStockAlertItem, RwCode } from '@/types/tpt';
+import {
+  buildFamilyPmoReminderMessage,
+  buildNeutralSchoolUksWhatsAppMessage,
+  formatDateIndo,
+} from '@/utils/tptEngine';
 import { useTpt } from '@/context/TptContext';
 import { ScheduledVisitsWidget } from '@/components/nakes/ScheduledVisitsWidget';
 
@@ -52,7 +66,20 @@ export function DashboardView({ onOpenGeneXpert }: DashboardViewProps) {
     jumpToRwPatients,
     jumpToRwInterventions,
     sendWhatsAppToKaderByRw,
+    resolveFamilySymptomAlert,
+    triggerSchoolPenjaringan,
+    requestPosyanduMonitoring,
+    showToast,
   } = useTpt();
+
+  const handleRemindFamilyWA = (item: PmoStockAlertItem) => {
+    const msg = buildFamilyPmoReminderMessage(item);
+    const url = `https://wa.me/${item.familyPhone}?text=${encodeURIComponent(msg)}`;
+    if (typeof window !== 'undefined') {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    }
+    showToast(`Membuka pengingat WhatsApp untuk Keluarga ${item.patientName}...`, 'success');
+  };
 
   const { tptOutcomeStats } = analytics;
 
@@ -402,11 +429,618 @@ export function DashboardView({ onOpenGeneXpert }: DashboardViewProps) {
         </div>
       </div>
 
+      {/* Panel Pemantauan PMO Keluarga ("1 Keluarga 1 Aplikasi") */}
+      <div className="bg-[#FFFFFF] p-6 rounded-2xl border border-[#E2E8F0] space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <div className="p-2.5 bg-[#0F766E] text-[#FFFFFF] rounded-xl">
+              <HeartHandshake className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-lg font-bold text-[#0F172A]">
+                Panel Pemantauan PMO Keluarga (&ldquo;1 Keluarga 1 Aplikasi&rdquo;)
+              </h3>
+              <p className="text-xs text-[#475569]">
+                Pantauan langsung keluhan bahaya OAT/TPT, stok obat menipis (&le; 5 dosis),
+                kepatuhan minum obat hari ini, dan delegasi keluarga tanpa gadget.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <span className="px-3 py-1 rounded-full bg-[#FEF2F2] border border-[#FCA5A5] text-[#DC2626] text-xs font-bold">
+              {analytics.familyCriticalAlerts.length} Alert Bahaya
+            </span>
+            <span className="px-3 py-1 rounded-full bg-[#FFFBEB] border border-[#FCD34D] text-[#D97706] text-xs font-bold">
+              {analytics.lowStockAlerts.length} Stok &le; 5
+            </span>
+            <span className="px-3 py-1 rounded-full bg-[#F1F5F9] border border-[#CBD5E1] text-[#475569] text-xs font-bold">
+              {analytics.noSmartphoneFamilies.length} Tanpa Gadget
+            </span>
+          </div>
+        </div>
+
+        {/* 1. Alert Keluhan Bahaya dari Keluarga */}
+        {analytics.familyCriticalAlerts.length > 0 && (
+          <div className="bg-[#FEF2F2] border-2 border-[#FCA5A5] border-l-8 border-l-[#DC2626] rounded-2xl p-4 space-y-3">
+            <p className="text-sm font-bold text-[#DC2626] flex items-center gap-2">
+              <ShieldAlert className="w-5 h-5 shrink-0" />
+              1. Alert Keluhan Bahaya dari Portal Keluarga (Tindak Lanjut Dokter Segera)
+            </p>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {analytics.familyCriticalAlerts.map((alert) => (
+                <div
+                  key={alert.id}
+                  className="bg-[#FFFFFF] border border-[#FCA5A5] rounded-xl p-4 flex flex-col justify-between gap-3"
+                >
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                      <span className="px-2.5 py-0.5 rounded-full bg-[#DC2626] text-[#FFFFFF] text-[11px] font-bold">
+                        {alert.therapyType} • KRITIS
+                      </span>
+                      <span className="text-[11px] font-semibold text-[#475569]">
+                        {alert.rw} • {alert.reportedAt}
+                      </span>
+                    </div>
+                    <p className="font-bold text-sm text-[#0F172A]">
+                      {alert.memberName} (Keluarga {alert.patientName})
+                    </p>
+                    <p className="text-xs font-bold text-[#DC2626] mt-1">{alert.symptomLabel}</p>
+                    {alert.notes && (
+                      <p className="text-xs italic text-[#475569] mt-0.5">&ldquo;{alert.notes}&rdquo;</p>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-2 pt-2 border-t border-[#E2E8F0]">
+                    <button
+                      type="button"
+                      onClick={() => openPatientDetail(alert.patientId)}
+                      className="px-3 py-1.5 rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] text-[#FFFFFF] text-xs font-bold cursor-pointer"
+                    >
+                      Buka EMR &amp; Tindak Lanjut
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => resolveFamilySymptomAlert(alert.patientId, alert.memberId)}
+                      className="px-3 py-1.5 rounded-lg border border-[#CBD5E1] bg-[#FFFFFF] hover:border-[#059669] hover:text-[#059669] text-[#0F172A] text-xs font-bold cursor-pointer"
+                    >
+                      Tandai Ditangani ✓
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* 2. Stok Obat Menipis (<= 5) & Belum Minum Obat Hari Ini */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="bg-[#FFFBEB] border border-[#FCD34D] rounded-2xl p-4 space-y-3">
+            <p className="text-sm font-bold text-[#92400E] flex items-center gap-2">
+              <Pill className="w-4 h-4 text-[#D97706]" />
+              2. Peringatan Stok Obat Menipis (&le; 5 Dosis) &amp; Belum Minum Hari Ini
+            </p>
+            {analytics.lowStockAlerts.length === 0 && analytics.missedTodayPmo.length === 0 ? (
+              <div className="bg-[#FFFFFF] rounded-xl p-4 text-xs text-[#059669] font-semibold border border-[#A7F3D0]">
+                Semua pasien PMO digital sudah minum obat hari ini dan stok aman (&gt; 5 dosis).
+              </div>
+            ) : (
+              <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
+                {Array.from(
+                  new Map(
+                    [...analytics.lowStockAlerts, ...analytics.missedTodayPmo].map((item) => [
+                      `${item.patientId}-${item.targetId}`,
+                      item,
+                    ])
+                  ).values()
+                )
+                  .slice(0, 6)
+                  .map((item) => (
+                    <div
+                      key={`${item.patientId}-${item.targetId}`}
+                      className={`bg-[#FFFFFF] rounded-xl p-3.5 border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
+                        item.remainingStock <= 5 ? 'border-[#FCA5A5]' : 'border-[#FDE68A]'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="px-2 py-0.5 rounded-full bg-[#F1F5F9] text-[#0F172A] text-[10px] font-bold">
+                            {item.therapyType} • {item.rw}
+                          </span>
+                          {item.remainingStock <= 5 && (
+                            <span className="px-2 py-0.5 rounded-full bg-[#FEF2F2] text-[#DC2626] border border-[#FCA5A5] text-[10px] font-bold">
+                              Sisa {item.remainingStock} dosis
+                            </span>
+                          )}
+                          {!item.takenToday && (
+                            <span className="px-2 py-0.5 rounded-full bg-[#FFFBEB] text-[#D97706] border border-[#FCD34D] text-[10px] font-bold">
+                              Belum Minum Hari Ini
+                            </span>
+                          )}
+                        </div>
+                        <p className="font-bold text-xs text-[#0F172A] mt-1 truncate">
+                          {item.targetName} ({item.regimen})
+                        </p>
+                        <p className="text-[11px] text-[#475569]">
+                          Dosis ke-{item.currentDose}/{item.totalDoses} • Kode:{' '}
+                          <span className="font-mono font-bold">{item.familyCode}</span>
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleRemindFamilyWA(item)}
+                        className="shrink-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-[#FFFFFF] text-[11px] font-bold cursor-pointer"
+                      >
+                        <MessageSquare className="w-3.5 h-3.5" />
+                        Ingatkan via WhatsApp
+                      </button>
+                    </div>
+                  ))}
+              </div>
+            )}
+          </div>
+
+          {/* 3. Daftar Keluarga Tanpa Gadget (Delegasi Tiket Netral Kader RW) */}
+          <div className="bg-[#F8FAFC] border border-[#E2E8F0] rounded-2xl p-4 space-y-3">
+            <p className="text-sm font-bold text-[#0F172A] flex items-center gap-2">
+              <Smartphone className="w-4 h-4 text-[#0F766E]" />
+              3. Daftar Keluarga Tanpa Gadget (Delegasi Tiket Kader RW)
+            </p>
+            {analytics.noSmartphoneFamilies.length === 0 ? (
+              <div className="bg-[#FFFFFF] rounded-xl p-4 text-xs text-[#475569] border border-[#E2E8F0]">
+                Seluruh keluarga pada filter ini terdaftar menggunakan jalur PMO digital.
+              </div>
+            ) : (
+              <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
+                {analytics.noSmartphoneFamilies.map((fam) => {
+                  const famKader = KADER_DIRECTORY.find((k) => k.rw === fam.rw);
+                  return (
+                    <div
+                      key={fam.id}
+                      className="bg-[#FFFFFF] border border-[#CBD5E1] rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="px-2 py-0.5 rounded-full bg-[#F0FDFA] border border-[#99F6E4] text-[#0F766E] text-[10px] font-bold">
+                            {fam.rw}
+                          </span>
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#F1F5F9] text-[#475569] text-[10px] font-bold">
+                            <Lock className="w-3 h-3" />
+                            {fam.kaderConsentGiven
+                              ? 'Consent Kader Aktif'
+                              : 'Tiket Netral Tanpa Diagnosis'}
+                          </span>
+                        </div>
+                        <p className="font-bold text-xs text-[#0F172A] mt-1">
+                          Keluarga {fam.name} ({fam.rmNumber})
+                        </p>
+                        <p className="text-[11px] text-[#475569]">
+                          PIC Kader: <strong>{famKader?.name}</strong> •{' '}
+                          {fam.fieldVerified ? 'Alamat Terverifikasi' : 'Menunggu Verifikasi Kader'}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => openPatientDetail(fam.id)}
+                        className="shrink-0 px-3 py-2 rounded-xl border border-[#CBD5E1] bg-[#FFFFFF] hover:border-[#0F766E] hover:text-[#0F766E] text-xs font-bold text-[#0F172A] cursor-pointer"
+                      >
+                        Buka EMR →
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
       {/* Widget Jadwal Kedatangan Pasien + No-Show Detection */}
       <ScheduledVisitsWidget
         scheduledVisits={analytics.scheduledVisits}
         onOpenPatient={openPatientDetail}
       />
+
+      {/* PANEL TERDEDIKASI 1: PEMANTAUAN KLASTER SEKOLAH (STRATIFIKASI RISIKO) */}
+      <div className="bg-[#FFFFFF] p-6 rounded-2xl border border-[#E2E8F0] space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="p-2.5 bg-[#0F766E] text-[#FFFFFF] rounded-xl">
+              <GraduationCap className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-lg font-bold text-[#0F172A]">
+                Pemantauan Klaster Sekolah (Stratifikasi Risiko Kemenkes RI)
+              </h3>
+              <p className="text-xs text-[#475569]">
+                Stratifikasi otomatis siswa TB Aktif &amp; kontak usia 4–18 th per sekolah.
+                Koordinasi ke UKS menggunakan pesan netral bebas stigma.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <span className="px-3 py-1 rounded-full bg-[#FEF2F2] border border-[#FCA5A5] text-[#DC2626] text-xs font-bold">
+              {analytics.stratifiedSchoolClusters.filter((c) => c.priority === 'TINGGI').length}{' '}
+              Prioritas Tinggi
+            </span>
+            <span className="px-3 py-1 rounded-full bg-[#FFFBEB] border border-[#FCD34D] text-[#B45309] text-xs font-bold">
+              {analytics.stratifiedSchoolClusters.filter((c) => c.priority === 'SEDANG').length}{' '}
+              Pemantauan Pasif
+            </span>
+          </div>
+        </div>
+
+        {analytics.stratifiedSchoolClusters.length === 0 ? (
+          <div className="bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl p-5 text-sm text-[#475569] text-center">
+            Belum ada siswa/kontak usia sekolah (4–18 th) dengan catatan nama sekolah pada filter
+            ini.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {analytics.stratifiedSchoolClusters.map((cluster) => {
+              const isHigh = cluster.priority === 'TINGGI';
+              return (
+                <div
+                  key={cluster.normalizedKey}
+                  className={`rounded-2xl overflow-hidden transition-all duration-200 ${
+                    isHigh
+                      ? 'bg-[#FEF2F2] border-2 border-[#FCA5A5] border-l-8 border-l-[#DC2626]'
+                      : 'bg-[#FFFBEB] border-2 border-[#FCD34D] border-l-8 border-l-[#D97706]'
+                  }`}
+                >
+                  <div
+                    className={`px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs font-bold ${
+                      isHigh ? 'bg-[#DC2626] text-[#FFFFFF]' : 'bg-[#D97706] text-[#FFFFFF]'
+                    }`}
+                  >
+                    <span>
+                      {isHigh
+                        ? 'PRIORITAS TINGGI (Investigasi Kelas)'
+                        : 'PEMANTAUAN PASIF (Cari Source Case)'}
+                    </span>
+                    <span>
+                      {cluster.activeTbCount} TB Aktif • {cluster.contactTptCount} Kontak/TPT
+                    </span>
+                  </div>
+
+                  <div className="p-4 sm:p-5 bg-[#FFFFFF]/80 space-y-3.5">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <h4 className="text-base font-bold text-[#0F172A] flex items-center gap-1.5">
+                          <School className="w-4 h-4 text-[#0F766E] shrink-0" />
+                          {cluster.namaSekolah}
+                        </h4>
+                        <p className="text-xs text-[#475569] mt-0.5">{cluster.priorityReason}</p>
+                        <p className="text-xs font-semibold text-[#0F172A] mt-1">
+                          Kelas terdampak:{' '}
+                          <span className="text-[#0F766E]">
+                            {cluster.classesAffected.length > 0
+                              ? cluster.classesAffected.join(', ')
+                              : 'Belum diisi'}
+                          </span>
+                        </p>
+                      </div>
+                      {cluster.pic && (
+                        <div className="text-right text-[11px] text-[#475569]">
+                          <p className="font-bold text-[#0F172A]">{cluster.pic.namaPic}</p>
+                          <p>{cluster.pic.jabatan}</p>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Daftar Siswa (Klik langsung buka EMR) */}
+                    <div className="space-y-1.5">
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-[#475569]">
+                        Daftar Siswa Terkait (Klik untuk Buka EMR):
+                      </p>
+                      <div className="space-y-1.5">
+                        {cluster.members.map((st) => (
+                          <button
+                            key={`${st.patientId}-${st.memberId}`}
+                            type="button"
+                            onClick={() => openPatientDetail(st.patientId)}
+                            className="w-full text-left px-3 py-2 rounded-xl bg-[#FFFFFF] border border-[#E2E8F0] hover:border-[#0F766E] flex flex-wrap items-center justify-between gap-2 transition-colors cursor-pointer"
+                          >
+                            <div className="min-w-0">
+                              <span className="font-bold text-xs text-[#0F172A]">{st.name}</span>
+                              <span className="text-[11px] text-[#475569] ml-1.5">
+                                ({st.age} th • {st.kelas} • {st.rw})
+                              </span>
+                            </div>
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                st.isActiveTb
+                                  ? 'bg-[#FEF2F2] text-[#DC2626] border border-[#FCA5A5]'
+                                  : 'bg-[#F0FDFA] text-[#0F766E] border border-[#99F6E4]'
+                              }`}
+                            >
+                              {st.tptStatusLabel}
+                              {st.tipeKasusTbAnak === 'tb_paru_bakteriologis'
+                                ? ' • Bakteriologis'
+                                : st.tipeKasusTbAnak === 'tb_paru_klinis'
+                                ? ' • Klinis'
+                                : st.tipeKasusTbAnak === 'tb_ekstraparu'
+                                ? ' • Ekstraparu'
+                                : ''}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Status Penjaringan UKS */}
+                    {cluster.penjaringanConfirmedDate ? (
+                      <div className="px-3.5 py-2 rounded-xl bg-[#ECFDF5] border border-[#6EE7B7] text-xs font-bold text-[#059669] flex items-center gap-2">
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                        <span>
+                          UKS Terkonfirmasi: Penjaringan Kesehatan tgl{' '}
+                          {formatDateIndo(cluster.penjaringanConfirmedDate)} (
+                          {cluster.penjaringanReadyCount || 0} siswa siap hadir)
+                        </span>
+                      </div>
+                    ) : cluster.penjaringanTriggered ? (
+                      <div className="px-3.5 py-2 rounded-xl bg-[#F0FDFA] border border-[#99F6E4] text-xs font-bold text-[#0F766E] flex items-center gap-2">
+                        <ClipboardCheck className="w-4 h-4 shrink-0" />
+                        <span>
+                          Tiket Netral Aktif di Portal UKS (dipicu{' '}
+                          {cluster.penjaringanDate ? formatDateIndo(cluster.penjaringanDate) : 'hari ini'})
+                          — menunggu konfirmasi jadwal UKS.
+                        </span>
+                      </div>
+                    ) : null}
+
+                    {/* Tombol CTA Aksi */}
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          triggerSchoolPenjaringan(cluster.namaSekolah, cluster.classesAffected)
+                        }
+                        className={`flex-1 min-w-[200px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-bold text-[#FFFFFF] cursor-pointer transition-colors ${
+                          isHigh
+                            ? 'bg-[#DC2626] hover:bg-[#B91C1C]'
+                            : 'bg-[#0F766E] hover:bg-[#115E59]'
+                        }`}
+                      >
+                        <School className="w-3.5 h-3.5" />
+                        {cluster.penjaringanTriggered
+                          ? 'Kirim Ulang Tiket Penjaringan UKS'
+                          : 'Picu Penjaringan Kesehatan Kelas ke Portal UKS'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const msg = buildNeutralSchoolUksWhatsAppMessage({
+                            picName: cluster.pic?.namaPic || 'Pembina UKS',
+                            namaSekolah: cluster.namaSekolah,
+                            classesAffected: cluster.classesAffected,
+                            targetDate: cluster.penjaringanConfirmedDate || cluster.penjaringanDate,
+                          });
+                          const waPhone = cluster.pic?.noWa || '6281311223344';
+                          if (typeof window !== 'undefined') {
+                            window.open(
+                              `https://wa.me/${waPhone}?text=${encodeURIComponent(msg)}`,
+                              '_blank',
+                              'noopener,noreferrer'
+                            );
+                          }
+                          showToast(
+                            `WhatsApp netral (tanpa diagnosis/nama siswa) dibuka untuk Pembina UKS ${cluster.namaSekolah}.`,
+                            'success'
+                          );
+                        }}
+                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#FFFFFF] border border-[#0F766E] text-[#0F766E] hover:bg-[#F0FDFA] text-xs font-bold cursor-pointer"
+                      >
+                        <MessageSquare className="w-3.5 h-3.5" />
+                        Hubungi Pembina UKS (WA)
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* PANEL TERDEDIKASI 2: PEMANTAUAN BALITA, IMUNISASI BCG & BERAT BADAN PER POSYANDU */}
+      <div className="bg-[#FFFFFF] p-6 rounded-2xl border border-[#E2E8F0] space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="p-2.5 bg-[#059669] text-[#FFFFFF] rounded-xl">
+              <Baby className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-lg font-bold text-[#0F172A]">
+                Pemantauan Balita (&lt; 5 Th), Imunisasi BCG &amp; Berat Badan per Posyandu
+              </h3>
+              <p className="text-xs text-[#475569]">
+                Deteksi otomatis pindah pita dosis KDT/TPT Kemenkes, weight faltering (BB
+                turun/stagnan 2 bulan), dan balita belum imunisasi BCG.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <span className="px-3 py-1 rounded-full bg-[#FEF2F2] border border-[#FCA5A5] text-[#DC2626] text-xs font-bold">
+              {analytics.posyanduBalitaGroups.reduce((s, g) => s + g.falteringCount, 0)} Red Flag BB
+            </span>
+            <span className="px-3 py-1 rounded-full bg-[#FFFBEB] border border-[#FCD34D] text-[#B45309] text-xs font-bold">
+              {analytics.posyanduBalitaGroups.reduce((s, g) => s + g.doseAlertCount, 0)} Alert Pita
+              Dosis
+            </span>
+            <span className="px-3 py-1 rounded-full bg-[#FEF2F2] border border-[#FDBA74] text-[#C2410C] text-xs font-bold">
+              {analytics.posyanduBalitaGroups.reduce((s, g) => s + g.belumBcgCount, 0)} Belum BCG
+            </span>
+          </div>
+        </div>
+
+        {analytics.posyanduBalitaGroups.length === 0 ? (
+          <div className="bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl p-5 text-sm text-[#475569] text-center">
+            Belum ada data balita (&lt; 5 tahun) pada wilayah filter aktif.
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {analytics.posyanduBalitaGroups.map((group) => (
+              <div
+                key={group.namaPosyandu}
+                className="bg-[#F8FAFC] border border-[#E2E8F0] rounded-2xl p-4 sm:p-5 space-y-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[#E2E8F0]">
+                  <div>
+                    <h4 className="font-bold text-sm sm:text-base text-[#0F172A] flex items-center gap-2">
+                      <Building2 className="w-4 h-4 text-[#0F766E]" />
+                      {group.namaPosyandu}
+                    </h4>
+                    <p className="text-xs text-[#475569]">
+                      {group.pic
+                        ? `PIC: ${group.pic.namaPic} (${group.pic.wilayahRw}) • WA ${group.pic.phoneDisplay}`
+                        : 'Posyandu Jejaring / Luar Wilayah Ciracas'}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 text-[11px] font-bold">
+                    <span className="px-2.5 py-1 rounded-full bg-[#FFFFFF] border border-[#CBD5E1] text-[#0F172A]">
+                      {group.totalBalita} Balita
+                    </span>
+                    {group.falteringCount > 0 && (
+                      <span className="px-2.5 py-1 rounded-full bg-[#DC2626] text-[#FFFFFF]">
+                        {group.falteringCount} Red Flag BB
+                      </span>
+                    )}
+                    {group.doseAlertCount > 0 && (
+                      <span className="px-2.5 py-1 rounded-full bg-[#D97706] text-[#FFFFFF]">
+                        {group.doseAlertCount} Pindah Pita Dosis
+                      </span>
+                    )}
+                    {group.belumBcgCount > 0 && (
+                      <span className="px-2.5 py-1 rounded-full bg-[#EA580C] text-[#FFFFFF]">
+                        {group.belumBcgCount} Belum BCG
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {group.items.map((item) => {
+                    const isRed = item.faltering.status === 'red_flag_faltering';
+                    const isAmber =
+                      !isRed && (item.doseAlert.needsDoseAdjustment || item.statusBcg === 'belum');
+                    const cardTone = isRed
+                      ? 'bg-[#FEF2F2] border-2 border-[#FCA5A5] border-l-8 border-l-[#DC2626]'
+                      : isAmber
+                      ? 'bg-[#FFFBEB] border-2 border-[#FCD34D] border-l-8 border-l-[#D97706]'
+                      : 'bg-[#ECFDF5] border-2 border-[#6EE7B7] border-l-8 border-l-[#059669]';
+
+                    const trendStr =
+                      item.riwayatBeratBadan.length > 0
+                        ? [...item.riwayatBeratBadan]
+                            .sort((a, b) => a.tanggal.localeCompare(b.tanggal))
+                            .map((w) => `${w.beratKg} kg`)
+                            .join(' → ')
+                        : item.latestWeightKg
+                        ? `${item.latestWeightKg} kg`
+                        : 'Belum ditimbang';
+
+                    return (
+                      <div
+                        key={`${item.patientId}-${item.memberId}`}
+                        className={`rounded-xl p-4 space-y-2.5 transition-all duration-200 ${cardTone}`}
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div>
+                            <p className="font-bold text-sm text-[#0F172A]">
+                              {item.name}{' '}
+                              <span className="text-xs font-normal text-[#475569]">
+                                ({item.age} th • {item.rw})
+                              </span>
+                            </p>
+                            <p className="text-[11px] text-[#475569]">
+                              Keluarga: {item.patientName}
+                            </p>
+                          </div>
+                          {item.weightBand && (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#FFFFFF] border border-[#CBD5E1] text-[11px] font-bold text-[#0F766E]">
+                              <Scale className="w-3 h-3" />
+                              Pita {item.weightBand}
+                            </span>
+                          )}
+                        </div>
+
+                        {/* Lencana Peringatan Pediatrik */}
+                        <div className="flex flex-wrap gap-1.5">
+                          {isRed && (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#DC2626] text-[#FFFFFF] text-[10px] font-bold">
+                              <TrendingDown className="w-3 h-3" />
+                              RED FLAG: BB TURUN / TIDAK NAIK
+                            </span>
+                          )}
+                          {item.doseAlert.needsDoseAdjustment && (
+                            <span className="px-2.5 py-1 rounded-full bg-[#D97706] text-[#FFFFFF] text-[10px] font-bold">
+                              ALERT PENYESUAIAN DOSIS
+                            </span>
+                          )}
+                          {item.statusBcg === 'belum' ? (
+                            <span className="px-2.5 py-1 rounded-full bg-[#EA580C] text-[#FFFFFF] text-[10px] font-bold">
+                              BELUM BCG
+                            </span>
+                          ) : item.statusBcg === 'sudah' ? (
+                            <span className="px-2.5 py-1 rounded-full bg-[#ECFDF5] border border-[#6EE7B7] text-[#059669] text-[10px] font-bold">
+                              Sudah BCG
+                            </span>
+                          ) : (
+                            <span className="px-2.5 py-1 rounded-full bg-[#F1F5F9] border border-[#CBD5E1] text-[#475569] text-[10px] font-bold">
+                              BCG Tidak Tahu
+                            </span>
+                          )}
+                        </div>
+
+                        {/* Detail Tren BB & Pesan Klinis */}
+                        <div className="bg-[#FFFFFF]/85 border border-[#E2E8F0] rounded-lg p-2.5 text-xs space-y-1">
+                          <p className="text-[#0F172A]">
+                            <strong>Riwayat BB:</strong> {trendStr}
+                          </p>
+                          {isRed && (
+                            <p className="font-bold text-[#DC2626]">{item.faltering.message}</p>
+                          )}
+                          {item.doseAlert.needsDoseAdjustment && item.doseAlert.message && (
+                            <p className="font-bold text-[#B45309]">{item.doseAlert.message}</p>
+                          )}
+                        </div>
+
+                        {/* Tombol Aksi */}
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              requestPosyanduMonitoring(item.patientId, item.memberId, {
+                                posyanduId: item.posyanduId,
+                                namaPosyandu: item.namaPosyandu,
+                              })
+                            }
+                            className={`px-3 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                              item.posyanduMonitoringRequested
+                                ? 'bg-[#FFFFFF] border border-[#059669] text-[#059669]'
+                                : 'bg-[#0F766E] hover:bg-[#115E59] text-[#FFFFFF]'
+                            }`}
+                          >
+                            {item.posyanduMonitoringRequested
+                              ? '✓ Penimbangan Bulanan Diminta'
+                              : 'Minta Penimbangan Bulanan ke Posyandu'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openPatientDetail(item.patientId)}
+                            className="text-xs font-bold text-[#0F766E] hover:underline cursor-pointer"
+                          >
+                            Buka EMR →
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
 
       {/* Alert Log Efek Samping dari Kader / Lapangan */}
       {analytics.sideEffectReports.length > 0 && (

@@ -8,6 +8,7 @@ import { KaderPortal } from '@/components/kader/KaderPortal';
 import { NakesShell } from '@/components/nakes/NakesShell';
 import { PosyanduPortal } from '@/components/jejaring/PosyanduPortal';
 import { SekolahPortal } from '@/components/jejaring/SekolahPortal';
+import { FamilyPortal } from '@/components/keluarga/FamilyPortal';
 import { SipitaLogo } from '@/components/ui/SipitaLogo';
 
 export function TptAppRoot() {
@@ -40,6 +41,8 @@ export function TptAppRoot() {
         <PosyanduPortal />
       ) : currentUser.role === 'sekolah' ? (
         <SekolahPortal />
+      ) : currentUser.role === 'keluarga' ? (
+        <FamilyPortal />
       ) : (
         <NakesShell />
       )}

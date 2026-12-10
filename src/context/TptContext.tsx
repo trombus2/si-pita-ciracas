@@ -2,21 +2,29 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  DATA_SCHEMA_VERSION,
+  FAMILY_SYMPTOM_TRIAGE_OPTIONS,
   getInitialOutreachLogs,
   getInitialPatients,
+  JEJARING_CONTACTS,
   KADER_DIRECTORY,
   STORAGE_KEYS,
   USER_ACCOUNTS,
 } from '@/data/mockData';
 import type {
+  AdherenceLogEntry,
+  BcgStatus,
   DashboardAnalytics,
   DiagnosticEvaluationResult,
   DraftKaderFamilyMember,
   FamilyMember,
+  FamilySymptomAlert,
+  FamilySymptomTriageId,
   FieldHealthConditionId,
   HospitalDestination,
   IndexPatient,
   JejaringContact,
+  JenjangPendidikan,
   NakesNavSnapshot,
   NakesTab,
   NewFamilyMemberForm,
@@ -34,15 +42,20 @@ import type {
   TptOutcomeStatus,
   TptProgressStage,
   UserAccount,
+  WeightHistoryEntry,
+  WeightRecorderRole,
 } from '@/types/tpt';
 import {
   buildJejaringWhatsAppMessage,
   buildSchoolKaderWhatsAppMessage,
   buildWhatsAppMessage,
   canStartTpt,
+  checkDoseAdjustmentAlert,
   computeDashboardAnalytics,
   evaluatePatientTPTStatus,
   evaluateTptEligibility,
+  evaluateWeightFaltering,
+  getDefaultTotalDosesForRegimen,
   getEffectiveDiagnosticResult,
   getEffectiveTptStatus,
   getPatientJejaringContact,
@@ -94,6 +107,11 @@ interface TptContextValue {
   // Auth
   login: (username: string, password: string) => { ok: boolean; error?: string };
   quickDemoLogin: (username: string) => void;
+  loginFamilyByCodePin: (
+    familyCode: string,
+    pin: string
+  ) => { ok: boolean; patientId?: string; error?: string };
+  quickDemoFamilyLogin: (familyCode?: string) => void;
   logout: () => void;
 
   // Aksi Data Pasien & Keluarga
@@ -215,6 +233,74 @@ interface TptContextValue {
   ) => void;
   updateOutreachLogStatus: (logId: string, newStatus: OutreachLogStatus) => void;
 
+  // Privasi-by-Design (Informed Consent & Jalur Gadget) + Portal Keluarga PMO
+  toggleKaderConsent: (patientId: string, consent: boolean) => void;
+  toggleHasSmartphone: (patientId: string, hasSmartphone: boolean) => void;
+  saveFamilySelfVerification: (
+    patientId: string,
+    payload: {
+      indexWeightKg?: number;
+      members: {
+        id?: string;
+        name: string;
+        age: number;
+        relation: string;
+        livesTogether: boolean;
+        weightKg?: number;
+        posyanduId?: string;
+        namaPosyandu?: string;
+        statusBcg?: BcgStatus;
+        sekolahId?: string;
+        namaSekolah?: string;
+        jenjangPendidikan?: JenjangPendidikan;
+        kelas?: string;
+      }[];
+      plannedVisitDate: string;
+      plannedVisitNotes?: string;
+    }
+  ) => void;
+  recordFamilyMedicationTaken: (patientId: string, targetId: 'INDEX_OAT' | string) => void;
+  reportFamilySymptomTriage: (
+    patientId: string,
+    targetId: 'INDEX_OAT' | string,
+    symptomId: FamilySymptomTriageId,
+    notes?: string
+  ) => FamilySymptomAlert | null;
+  resolveFamilySymptomAlert: (patientId: string, targetId: 'INDEX_OAT' | string) => void;
+  saveKaderNeutralTicket: (
+    patientId: string,
+    payload: {
+      members: { id?: string; name: string; age: number; relation: string; livesTogether: boolean }[];
+      plannedVisitDate: string;
+      nonMedicalBarrier: string;
+      notes: string;
+    }
+  ) => void;
+
+  // Pelacakan Posyandu (Balita, BB, BCG) & Penjaringan Klaster Sekolah
+  recordPosyanduWeighing: (
+    patientId: string,
+    memberId: 'INDEX' | string,
+    payload: {
+      beratKg: number;
+      statusBcg?: BcgStatus;
+      catatan?: string;
+      dicatatOleh?: WeightRecorderRole;
+      posyanduId?: string;
+      namaPosyandu?: string;
+    }
+  ) => void;
+  requestPosyanduMonitoring: (
+    patientId: string,
+    memberId: 'INDEX' | string,
+    posyanduInfo?: { posyanduId?: string; namaPosyandu?: string }
+  ) => void;
+  triggerSchoolPenjaringan: (namaSekolah: string, kelasList: string[], targetDate?: string) => void;
+  confirmSchoolPenjaringan: (
+    namaSekolah: string,
+    payload: { confirmedDate: string; readyCount: number; notes?: string }
+  ) => void;
+
   // Reset Demo Data
   resetDemoData: () => void;
 }
@@ -245,6 +331,15 @@ function normalizePatient(raw: IndexPatient): IndexPatient {
           diagnosticResult: diag,
           excludedActiveTB: diag === 'positive_active_tb',
         });
+        const totalDoses = m.totalDoses || getDefaultTotalDosesForRegimen(m.tptRegimen || '3HP');
+        const currentDose = m.currentDose ?? (effectiveTpt === 'completed' ? totalDoses : effectiveTpt === 'on_tpt' ? 3 : 0);
+        const remainingStock =
+          m.remainingStock !== undefined
+            ? m.remainingStock
+            : effectiveTpt === 'completed'
+            ? 0
+            : Math.max(totalDoses - currentDose, 0);
+
         return {
           ...m,
           healthConditions: (Array.isArray(m.healthConditions) && m.healthConditions.length > 0
@@ -255,6 +350,10 @@ function normalizePatient(raw: IndexPatient): IndexPatient {
           excludedActiveTB: diag === 'positive_active_tb',
           tptStatus: effectiveTpt,
           tptGiven: effectiveTpt === 'on_tpt' || effectiveTpt === 'completed',
+          currentDose,
+          totalDoses,
+          remainingStock,
+          adherenceLogs: Array.isArray(m.adherenceLogs) ? m.adherenceLogs : [],
           symptoms: m.symptoms || {
             cough2Weeks: false,
             fever: false,
@@ -278,6 +377,10 @@ function normalizePatient(raw: IndexPatient): IndexPatient {
       }))
     : [];
 
+  const numericSuffix = raw.id.replace(/[^0-9]/g, '').slice(-2) || '01';
+  const defaultCode = `CIRACAS-${numericSuffix.padStart(2, '0')}`;
+  const isRO = isTbRoCase(raw.geneXpertResult);
+
   return {
     ...raw,
     sumberJejaring,
@@ -289,8 +392,105 @@ function normalizePatient(raw: IndexPatient): IndexPatient {
     schoolClusterActive: Boolean(raw.schoolClusterActive || hasPositiveStudent),
     schoolName: raw.schoolName || (sumberJejaring === 'Sekolah / UKS' ? resolvedPic.namaUnit : ''),
     schoolCloseContacts: normalizedSchoolContacts,
+    familyCode: raw.familyCode || defaultCode,
+    familyPin: raw.familyPin || '1234',
+    familyPhone: raw.familyPhone || '6281299001101',
+    hasSmartphone: raw.hasSmartphone !== undefined ? Boolean(raw.hasSmartphone) : true,
+    householdVerifiedAt: raw.householdVerifiedAt !== undefined ? raw.householdVerifiedAt : null,
+    kaderConsentGiven: Boolean(raw.kaderConsentGiven),
+    kaderNonMedicalBarrier: raw.kaderNonMedicalBarrier || '',
+    oatTherapy:
+      raw.oatTherapy ||
+      (raw.isSchoolCloseContactEmr
+        ? undefined
+        : {
+            regimen: isRO ? 'Paduan OAT TB RO (BPaLM / Jangka Pendek)' : '2HRZE / 4HR (KDT Dewasa)',
+            phase: 'Fase Intensif',
+            currentDose: 14,
+            totalDoses: 180,
+            remainingStock: 16,
+            weightKg: 55,
+            adherenceLogs: [],
+            lastSymptomAlert: null,
+          }),
     familyMembers: normalizedMembers,
   };
+}
+
+function normalizeSchoolNameKey(name?: string): string {
+  return (name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function migratePatientsToLatestSchema(saved: IndexPatient[]): IndexPatient[] {
+  const seedList = getInitialPatients();
+  const seedMap = new Map(seedList.map((sp) => [sp.id, sp]));
+  const existingIds = new Set(saved.map((p) => p.id));
+
+  const enrichedSaved = saved.map((p) => {
+    const seed = seedMap.get(p.id);
+    if (!seed) return normalizePatient(p);
+
+    const seedMemberMap = new Map(seed.familyMembers.map((m) => [m.id, m]));
+    const mergedMembers = (p.familyMembers || []).map((m) => {
+      const sm = seedMemberMap.get(m.id);
+      if (!sm) return m;
+      return {
+        ...m,
+        weightKg: m.weightKg ?? sm.weightKg,
+        posyanduId: m.posyanduId ?? sm.posyanduId,
+        namaPosyandu: m.namaPosyandu ?? sm.namaPosyandu,
+        statusBcg: m.statusBcg ?? sm.statusBcg,
+        riwayatBeratBadan:
+          Array.isArray(m.riwayatBeratBadan) && m.riwayatBeratBadan.length > 0
+            ? m.riwayatBeratBadan
+            : sm.riwayatBeratBadan,
+        posyanduMonitoringRequested:
+          m.posyanduMonitoringRequested ?? sm.posyanduMonitoringRequested,
+        sekolahId: m.sekolahId ?? sm.sekolahId,
+        namaSekolah: m.namaSekolah ?? sm.namaSekolah,
+        jenjangPendidikan: m.jenjangPendidikan ?? sm.jenjangPendidikan,
+        kelas: m.kelas ?? sm.kelas,
+        tipeKasusTbAnak: m.tipeKasusTbAnak ?? sm.tipeKasusTbAnak,
+        penjaringanSekolahTriggered:
+          m.penjaringanSekolahTriggered ?? sm.penjaringanSekolahTriggered,
+        penjaringanSekolahDate: m.penjaringanSekolahDate ?? sm.penjaringanSekolahDate,
+      };
+    });
+
+    return normalizePatient({
+      ...p,
+      weightKg: p.weightKg ?? seed.weightKg,
+      posyanduId: p.posyanduId ?? seed.posyanduId,
+      namaPosyandu: p.namaPosyandu ?? seed.namaPosyandu,
+      statusBcg: p.statusBcg ?? seed.statusBcg,
+      riwayatBeratBadan:
+        Array.isArray(p.riwayatBeratBadan) && p.riwayatBeratBadan.length > 0
+          ? p.riwayatBeratBadan
+          : seed.riwayatBeratBadan,
+      posyanduMonitoringRequested:
+        p.posyanduMonitoringRequested ?? seed.posyanduMonitoringRequested,
+      sekolahId: p.sekolahId ?? seed.sekolahId,
+      namaSekolah: p.namaSekolah ?? seed.namaSekolah,
+      jenjangPendidikan: p.jenjangPendidikan ?? seed.jenjangPendidikan,
+      kelas: p.kelas ?? seed.kelas,
+      tipeKasusTbAnak: p.tipeKasusTbAnak ?? seed.tipeKasusTbAnak,
+      penjaringanSekolahTriggered:
+        p.penjaringanSekolahTriggered ?? seed.penjaringanSekolahTriggered,
+      penjaringanSekolahDate: p.penjaringanSekolahDate ?? seed.penjaringanSekolahDate,
+      penjaringanSekolahConfirmedDate:
+        p.penjaringanSekolahConfirmedDate ?? seed.penjaringanSekolahConfirmedDate,
+      penjaringanSekolahReadyCount:
+        p.penjaringanSekolahReadyCount ?? seed.penjaringanSekolahReadyCount,
+      familyMembers: mergedMembers,
+    });
+  });
+
+  // Tambahkan data skenario baru dari seed yang belum ada di cache browser lama
+  const missingSeeds = seedList
+    .filter((sp) => !existingIds.has(sp.id))
+    .map(normalizePatient);
+
+  return [...enrichedSaved, ...missingSeeds];
 }
 
 export function TptProvider({ children }: { children: React.ReactNode }) {
@@ -430,23 +630,37 @@ export function TptProvider({ children }: { children: React.ReactNode }) {
   const canGoBackNakes =
     navHistory.length > 0 || selectedPatientId !== null || activeTab !== 'dashboard';
 
-  // Hydrate cleanly from localStorage on client mount
+  // Hydrate cleanly from localStorage on client mount dengan proteksi migrasi skema
   useEffect(() => {
     if (typeof window === 'undefined') return;
     let active = true;
     queueMicrotask(() => {
       if (!active || typeof window === 'undefined') return;
       try {
+        const storedVersionRaw = window.localStorage.getItem(STORAGE_KEYS.SCHEMA_VERSION);
+        const storedVersion = storedVersionRaw ? Number(storedVersionRaw) : 0;
         const savedPatients = window.localStorage.getItem(STORAGE_KEYS.PATIENTS);
         if (savedPatients) {
           const parsed = JSON.parse(savedPatients) as IndexPatient[];
-          setPatients(
-            Array.isArray(parsed)
-              ? parsed.map(normalizePatient)
-              : getInitialPatients().map(normalizePatient)
-          );
+          if (Array.isArray(parsed)) {
+            const migrated =
+              storedVersion < DATA_SCHEMA_VERSION
+                ? migratePatientsToLatestSchema(parsed)
+                : parsed.map(normalizePatient);
+            setPatients(migrated);
+            if (storedVersion < DATA_SCHEMA_VERSION) {
+              window.localStorage.setItem(STORAGE_KEYS.PATIENTS, JSON.stringify(migrated));
+              window.localStorage.setItem(STORAGE_KEYS.SCHEMA_VERSION, String(DATA_SCHEMA_VERSION));
+            }
+          } else {
+            const fresh = getInitialPatients().map(normalizePatient);
+            setPatients(fresh);
+            window.localStorage.setItem(STORAGE_KEYS.SCHEMA_VERSION, String(DATA_SCHEMA_VERSION));
+          }
         } else {
-          setPatients(getInitialPatients().map(normalizePatient));
+          const fresh = getInitialPatients().map(normalizePatient);
+          setPatients(fresh);
+          window.localStorage.setItem(STORAGE_KEYS.SCHEMA_VERSION, String(DATA_SCHEMA_VERSION));
         }
       } catch {
         setPatients(getInitialPatients().map(normalizePatient));
@@ -589,6 +803,58 @@ export function TptProvider({ children }: { children: React.ReactNode }) {
     [showToast]
   );
 
+  const loginFamilyByCodePin = useCallback(
+    (familyCode: string, pin: string): { ok: boolean; patientId?: string; error?: string } => {
+      const codeNorm = familyCode.trim().toUpperCase();
+      const pinNorm = pin.trim();
+      const matched = patients.find(
+        (p) => (p.familyCode || '').toUpperCase() === codeNorm && (p.familyPin || '1234') === pinNorm
+      );
+      if (!matched) {
+        return {
+          ok: false,
+          error: 'Kode Keluarga atau PIN 4 angka tidak cocok. Untuk demo gunakan CIRACAS-01 & PIN 1234.',
+        };
+      }
+      setCurrentUser({
+        username: `keluarga_${matched.familyCode}`,
+        password: '',
+        role: 'keluarga',
+        name: `Keluarga ${matched.name}`,
+        shortName: matched.name,
+        title: `Portal PMO Mandiri (${matched.familyCode})`,
+        rw: matched.rw,
+        familyPatientId: matched.id,
+        familyCode: matched.familyCode,
+      });
+      showToast(`Selamat datang di Portal Keluarga ${matched.name}!`, 'success');
+      return { ok: true, patientId: matched.id };
+    },
+    [patients, showToast]
+  );
+
+  const quickDemoFamilyLogin = useCallback(
+    (familyCode = 'CIRACAS-01') => {
+      const matched =
+        patients.find((p) => (p.familyCode || '').toUpperCase() === familyCode.toUpperCase()) ||
+        patients[0];
+      if (!matched) return;
+      setCurrentUser({
+        username: `keluarga_${matched.familyCode || 'CIRACAS-01'}`,
+        password: '',
+        role: 'keluarga',
+        name: `Keluarga ${matched.name}`,
+        shortName: matched.name,
+        title: `Portal PMO Mandiri (${matched.familyCode || 'CIRACAS-01'})`,
+        rw: matched.rw,
+        familyPatientId: matched.id,
+        familyCode: matched.familyCode || 'CIRACAS-01',
+      });
+      showToast(`Masuk Demo Portal Keluarga ${matched.name} (${matched.familyCode || 'CIRACAS-01'})`, 'success');
+    },
+    [patients, showToast]
+  );
+
   const logout = useCallback(() => {
     setCurrentUser(null);
     setSelectedPatientId(null);
@@ -612,6 +878,39 @@ export function TptProvider({ children }: { children: React.ReactNode }) {
         sumberJejaring: sumber,
         jejaringContactId: form.jejaringContactId,
       });
+
+      const parsedWeight =
+        form.weightKg && !Number.isNaN(Number(form.weightKg)) && Number(form.weightKg) > 0
+          ? Number(form.weightKg)
+          : undefined;
+      const initialWeightHistory: WeightHistoryEntry[] | undefined = parsedWeight
+        ? [
+            {
+              id: `WH-IDX-${Date.now()}`,
+              tanggal: todayStr,
+              beratKg: parsedWeight,
+              dicatatOleh: 'Nakes',
+              catatan: 'Pengukuran awal saat input GeneXpert/diagnosis.',
+            },
+          ]
+        : undefined;
+
+      const resolvedPosyandu =
+        ageNum < 5 && form.posyanduId && form.posyanduId !== 'MANUAL'
+          ? JEJARING_CONTACTS.find((c) => c.id === form.posyanduId)
+          : undefined;
+      const finalNamaPosyandu =
+        ageNum < 5
+          ? resolvedPosyandu?.namaUnit || form.namaPosyandu?.trim() || undefined
+          : undefined;
+      const resolvedSekolah =
+        ageNum >= 4 && ageNum <= 18 && form.sekolahId && form.sekolahId !== 'MANUAL'
+          ? JEJARING_CONTACTS.find((c) => c.id === form.sekolahId)
+          : undefined;
+      const finalNamaSekolah =
+        ageNum >= 4 && ageNum <= 18
+          ? resolvedSekolah?.namaUnit || form.namaSekolah?.trim() || (sumber === 'Sekolah / UKS' ? resolvedPic.namaUnit : undefined)
+          : undefined;
 
       const newPatient: IndexPatient = {
         id: newId,
@@ -640,8 +939,21 @@ export function TptProvider({ children }: { children: React.ReactNode }) {
         refusalReasons: [],
         refusalOtherNote: '',
         schoolClusterActive: false,
-        schoolName: sumber === 'Sekolah / UKS' ? resolvedPic.namaUnit : '',
+        schoolName: finalNamaSekolah || (sumber === 'Sekolah / UKS' ? resolvedPic.namaUnit : ''),
         schoolCloseContacts: [],
+        weightKg: parsedWeight,
+        posyanduId: ageNum < 5 ? resolvedPosyandu?.id : undefined,
+        namaPosyandu: finalNamaPosyandu,
+        statusBcg: ageNum < 5 ? form.statusBcg || 'tidak_tahu' : undefined,
+        riwayatBeratBadan: initialWeightHistory,
+        sekolahId: ageNum >= 4 && ageNum <= 18 ? resolvedSekolah?.id : undefined,
+        namaSekolah: finalNamaSekolah,
+        jenjangPendidikan: ageNum >= 4 && ageNum <= 18 ? form.jenjangPendidikan : undefined,
+        kelas: ageNum >= 4 && ageNum <= 18 ? form.kelas?.trim() || undefined : undefined,
+        tipeKasusTbAnak:
+          ageNum <= 18
+            ? form.tipeKasusTbAnak || (ageNum >= 10 ? 'tb_paru_bakteriologis' : 'tb_paru_klinis')
+            : undefined,
         familyMembers: [],
       };
 
@@ -799,6 +1111,39 @@ export function TptProvider({ children }: { children: React.ReactNode }) {
           ? ['Sakit Gula (DM)']
           : ['Sehat'];
 
+      const parsedWeight =
+        form.weightKg && !Number.isNaN(Number(form.weightKg)) && Number(form.weightKg) > 0
+          ? Number(form.weightKg)
+          : undefined;
+      const todayStr = getTodayDateStr();
+      const initialWeightHistory: WeightHistoryEntry[] | undefined = parsedWeight
+        ? [
+            {
+              id: `WH-FM-${Date.now()}`,
+              tanggal: todayStr,
+              beratKg: parsedWeight,
+              dicatatOleh: 'Nakes',
+              catatan: 'Pengukuran awal saat pendaftaran kontak serumah.',
+            },
+          ]
+        : undefined;
+      const resolvedPosyandu =
+        ageNum < 5 && form.posyanduId && form.posyanduId !== 'MANUAL'
+          ? JEJARING_CONTACTS.find((c) => c.id === form.posyanduId)
+          : undefined;
+      const finalNamaPosyandu =
+        ageNum < 5
+          ? resolvedPosyandu?.namaUnit || form.namaPosyandu?.trim() || undefined
+          : undefined;
+      const resolvedSekolah =
+        ageNum >= 4 && ageNum <= 18 && form.sekolahId && form.sekolahId !== 'MANUAL'
+          ? JEJARING_CONTACTS.find((c) => c.id === form.sekolahId)
+          : undefined;
+      const finalNamaSekolah =
+        ageNum >= 4 && ageNum <= 18
+          ? resolvedSekolah?.namaUnit || form.namaSekolah?.trim() || undefined
+          : undefined;
+
       const newMember: FamilyMember = {
         id: `FM-${Date.now()}`,
         name: form.name.trim(),
@@ -806,6 +1151,15 @@ export function TptProvider({ children }: { children: React.ReactNode }) {
         relation: form.relation,
         livesTogether: form.livesTogether,
         livedTogetherLast3Months: form.livesTogether ? false : form.livedTogetherLast3Months,
+        weightKg: parsedWeight,
+        posyanduId: ageNum < 5 ? resolvedPosyandu?.id : undefined,
+        namaPosyandu: finalNamaPosyandu,
+        statusBcg: ageNum < 5 ? form.statusBcg || 'tidak_tahu' : undefined,
+        riwayatBeratBadan: initialWeightHistory,
+        sekolahId: ageNum >= 4 && ageNum <= 18 ? resolvedSekolah?.id : undefined,
+        namaSekolah: finalNamaSekolah,
+        jenjangPendidikan: ageNum >= 4 && ageNum <= 18 ? form.jenjangPendidikan : undefined,
+        kelas: ageNum >= 4 && ageNum <= 18 ? form.kelas?.trim() || undefined : undefined,
         riskFactor: form.riskFactor,
         healthConditions: initialConds,
         arrivedAtPuskesmas: false,
@@ -1772,6 +2126,718 @@ export function TptProvider({ children }: { children: React.ReactNode }) {
     [showToast]
   );
 
+  const toggleKaderConsent = useCallback(
+    (patientId: string, consent: boolean) => {
+      setPatients((prev) =>
+        prev.map((p) => (p.id === patientId ? { ...p, kaderConsentGiven: consent } : p))
+      );
+      showToast(
+        consent
+          ? 'Informed Consent AKTIF — Kader RW dapat melihat pendampingan minum obat sesuai persetujuan pasien.'
+          : 'Mode Privasi Ketat AKTIF — seluruh diagnosis & data klinis disembunyikan 100% dari Portal Kader RW.',
+        consent ? 'success' : 'warning'
+      );
+    },
+    [showToast]
+  );
+
+  const toggleHasSmartphone = useCallback(
+    (patientId: string, hasSmartphone: boolean) => {
+      setPatients((prev) =>
+        prev.map((p) => (p.id === patientId ? { ...p, hasSmartphone } : p))
+      );
+      showToast(
+        hasSmartphone
+          ? 'Status diperbarui: Keluarga menggunakan Jalur PMO Digital (Smartphone).'
+          : 'Status diperbarui: Keluarga Tanpa Gadget — otomatis dibuatkan tiket verifikasi netral di Portal Kader RW.',
+        'success'
+      );
+    },
+    [showToast]
+  );
+
+  const saveFamilySelfVerification = useCallback(
+    (
+      patientId: string,
+      payload: {
+        indexWeightKg?: number;
+        members: {
+          id?: string;
+          name: string;
+          age: number;
+          relation: string;
+          livesTogether: boolean;
+          weightKg?: number;
+          posyanduId?: string;
+          namaPosyandu?: string;
+          statusBcg?: BcgStatus;
+          sekolahId?: string;
+          namaSekolah?: string;
+          jenjangPendidikan?: JenjangPendidikan;
+          kelas?: string;
+        }[];
+        plannedVisitDate: string;
+        plannedVisitNotes?: string;
+      }
+    ) => {
+      const todayStr = getTodayDateStr();
+      setPatients((prev) =>
+        prev.map((p) => {
+          if (p.id !== patientId) return p;
+          const existingMap = new Map(p.familyMembers.map((m) => [m.id, m]));
+          const nextMembers: FamilyMember[] = payload.members.map((dm, idx) => {
+            const existing = dm.id ? existingMap.get(dm.id) : undefined;
+            const ageNum = Number.isNaN(dm.age) ? existing?.age ?? 0 : dm.age;
+            const resolvedPos =
+              ageNum < 5 && dm.posyanduId && dm.posyanduId !== 'MANUAL'
+                ? JEJARING_CONTACTS.find((c) => c.id === dm.posyanduId)
+                : undefined;
+            const nextNamaPos =
+              ageNum < 5
+                ? resolvedPos?.namaUnit || dm.namaPosyandu?.trim() || existing?.namaPosyandu
+                : existing?.namaPosyandu;
+            const resolvedSek =
+              ageNum >= 4 && ageNum <= 18 && dm.sekolahId && dm.sekolahId !== 'MANUAL'
+                ? JEJARING_CONTACTS.find((c) => c.id === dm.sekolahId)
+                : undefined;
+            const nextNamaSek =
+              ageNum >= 4 && ageNum <= 18
+                ? resolvedSek?.namaUnit || dm.namaSekolah?.trim() || existing?.namaSekolah
+                : existing?.namaSekolah;
+
+            if (existing) {
+              const prevHistory = Array.isArray(existing.riwayatBeratBadan)
+                ? existing.riwayatBeratBadan
+                : [];
+              const lastWeight =
+                prevHistory.length > 0
+                  ? prevHistory[prevHistory.length - 1].beratKg
+                  : existing.weightKg;
+              const weightChanged =
+                dm.weightKg !== undefined &&
+                dm.weightKg > 0 &&
+                (lastWeight === undefined || dm.weightKg !== lastWeight);
+              const nextHistory = weightChanged
+                ? [
+                    ...prevHistory,
+                    {
+                      id: `WH-FAM-${Date.now()}-${idx}`,
+                      tanggal: todayStr,
+                      beratKg: dm.weightKg!,
+                      dicatatOleh: 'Keluarga' as WeightRecorderRole,
+                      catatan: 'Pembaruan berat badan via Verifikasi Mandiri Keluarga.',
+                    },
+                  ]
+                : prevHistory;
+
+              return {
+                ...existing,
+                name: dm.name.trim() || existing.name,
+                age: ageNum,
+                relation: dm.relation || existing.relation,
+                livesTogether: dm.livesTogether,
+                weightKg: dm.weightKg ?? existing.weightKg,
+                posyanduId: ageNum < 5 ? resolvedPos?.id ?? existing.posyanduId : existing.posyanduId,
+                namaPosyandu: nextNamaPos,
+                statusBcg: ageNum < 5 ? dm.statusBcg ?? existing.statusBcg : existing.statusBcg,
+                riwayatBeratBadan: nextHistory.length > 0 ? nextHistory : existing.riwayatBeratBadan,
+                sekolahId:
+                  ageNum >= 4 && ageNum <= 18
+                    ? resolvedSek?.id ?? existing.sekolahId
+                    : existing.sekolahId,
+                namaSekolah: nextNamaSek,
+                jenjangPendidikan:
+                  ageNum >= 4 && ageNum <= 18
+                    ? dm.jenjangPendidikan ?? existing.jenjangPendidikan
+                    : existing.jenjangPendidikan,
+                kelas:
+                  ageNum >= 4 && ageNum <= 18
+                    ? dm.kelas?.trim() || existing.kelas
+                    : existing.kelas,
+              };
+            }
+
+            const defaultReg = ageNum < 2 ? '3HR' : '3HP';
+            const totalDoses = getDefaultTotalDosesForRegimen(defaultReg);
+            const initialHistory: WeightHistoryEntry[] | undefined =
+              dm.weightKg && dm.weightKg > 0
+                ? [
+                    {
+                      id: `WH-FAM-NEW-${Date.now()}-${idx}`,
+                      tanggal: todayStr,
+                      beratKg: dm.weightKg,
+                      dicatatOleh: 'Keluarga',
+                      catatan: 'Berat badan awal via Verifikasi Mandiri Keluarga.',
+                    },
+                  ]
+                : undefined;
+
+            return {
+              id: `FM-SELF-${Date.now()}-${idx}`,
+              name: dm.name.trim(),
+              age: ageNum,
+              relation: dm.relation || 'Anggota Rumah',
+              livesTogether: dm.livesTogether,
+              livedTogetherLast3Months: false,
+              weightKg: dm.weightKg,
+              posyanduId: ageNum < 5 ? resolvedPos?.id : undefined,
+              namaPosyandu: nextNamaPos,
+              statusBcg: ageNum < 5 ? dm.statusBcg || 'tidak_tahu' : undefined,
+              riwayatBeratBadan: initialHistory,
+              sekolahId: ageNum >= 4 && ageNum <= 18 ? resolvedSek?.id : undefined,
+              namaSekolah: nextNamaSek,
+              jenjangPendidikan: ageNum >= 4 && ageNum <= 18 ? dm.jenjangPendidikan : undefined,
+              kelas: ageNum >= 4 && ageNum <= 18 ? dm.kelas?.trim() || undefined : undefined,
+              riskFactor: 'Tidak Ada',
+              healthConditions: ['Sehat'],
+              arrivedAtPuskesmas: false,
+              symptoms: { cough2Weeks: false, fever: false, weightLoss: false, nightSweats: false },
+              diagnosticResult: 'pending',
+              excludedActiveTB: false,
+              tptGiven: false,
+              tptStatus: 'not_started',
+              tptRegimen: defaultReg,
+              tptStartDate: '',
+              tptProgress: 'started',
+              currentDose: 0,
+              totalDoses,
+              remainingStock: totalDoses,
+              adherenceLogs: [],
+            };
+          });
+
+          return {
+            ...p,
+            householdVerifiedAt: todayStr,
+            fieldVerified: true,
+            fieldVerifiedAt: todayStr,
+            fieldVerifiedBy: 'Verifikasi Mandiri Keluarga (PMO)',
+            plannedVisitDate: payload.plannedVisitDate || p.plannedVisitDate,
+            plannedVisitNotes: payload.plannedVisitNotes ?? p.plannedVisitNotes,
+            weightKg: payload.indexWeightKg ?? p.weightKg,
+            oatTherapy: p.oatTherapy
+              ? { ...p.oatTherapy, weightKg: payload.indexWeightKg ?? p.oatTherapy.weightKg }
+              : p.oatTherapy,
+            familyMembers: nextMembers,
+          };
+        })
+      );
+      showToast(
+        'Verifikasi mandiri anggota rumah, Posyandu/Sekolah, & berat badan berhasil disimpan dan tersinkron ke Puskesmas Kecamatan Ciracas!',
+        'success'
+      );
+    },
+    [showToast]
+  );
+
+  const recordFamilyMedicationTaken = useCallback(
+    (patientId: string, targetId: 'INDEX_OAT' | string) => {
+      const todayStr = getTodayDateStr();
+      const now = new Date();
+      const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(
+        now.getMinutes()
+      ).padStart(2, '0')}`;
+      let lowStockTriggered = false;
+      let takenLabel = '';
+      let alreadyTaken = false;
+
+      setPatients((prev) =>
+        prev.map((p) => {
+          if (p.id !== patientId) return p;
+
+          if (targetId === 'INDEX_OAT' && p.oatTherapy) {
+            const logs = p.oatTherapy.adherenceLogs || [];
+            if (logs.some((l) => l.date === todayStr)) {
+              alreadyTaken = true;
+              return p;
+            }
+            const nextStock = Math.max(p.oatTherapy.remainingStock - 1, 0);
+            const nextDose = Math.min(p.oatTherapy.currentDose + 1, p.oatTherapy.totalDoses);
+            if (nextStock <= 5) lowStockTriggered = true;
+            takenLabel = p.name;
+            const entry: AdherenceLogEntry = {
+              id: `ADH-${Date.now()}`,
+              date: todayStr,
+              time: timeStr,
+              therapyType: 'OAT',
+              takenByName: p.name,
+            };
+            return {
+              ...p,
+              oatTherapy: {
+                ...p.oatTherapy,
+                currentDose: nextDose,
+                remainingStock: nextStock,
+                adherenceLogs: [entry, ...logs],
+              },
+            };
+          }
+
+          return {
+            ...p,
+            familyMembers: p.familyMembers.map((m) => {
+              if (m.id !== targetId) return m;
+              const logs = m.adherenceLogs || [];
+              if (logs.some((l) => l.date === todayStr)) {
+                alreadyTaken = true;
+                return m;
+              }
+              const total = m.totalDoses || getDefaultTotalDosesForRegimen(m.tptRegimen || '3HP');
+              const curr = m.currentDose ?? 0;
+              const stock = m.remainingStock ?? Math.max(total - curr, 0);
+              const nextStock = Math.max(stock - 1, 0);
+              const nextDose = Math.min(curr + 1, total);
+              if (nextStock <= 5) lowStockTriggered = true;
+              takenLabel = m.name;
+              const entry: AdherenceLogEntry = {
+                id: `ADH-${Date.now()}`,
+                date: todayStr,
+                time: timeStr,
+                therapyType: 'TPT',
+                takenByName: m.name,
+              };
+              return {
+                ...m,
+                tptGiven: true,
+                tptStatus: nextDose >= total ? 'completed' : 'on_tpt',
+                tptProgress: nextDose >= total ? 'completed' : m.tptProgress || 'started',
+                currentDose: nextDose,
+                totalDoses: total,
+                remainingStock: nextStock,
+                adherenceLogs: [entry, ...logs],
+              };
+            }),
+          };
+        })
+      );
+
+      if (alreadyTaken) {
+        showToast('Obat hari ini sudah tercatat diminum sebelumnya.', 'success');
+      } else if (lowStockTriggered) {
+        showToast(
+          `Sudah Minum Obat tercatat untuk ${takenLabel} (${timeStr})! Peringatan: Stok obat menipis (<= 5 dosis) — segera jadwalkan ambil obat ke Puskesmas.`,
+          'warning'
+        );
+      } else {
+        showToast(`Alhamdulillah! Minum obat ${takenLabel} tercatat pukul ${timeStr}.`, 'success');
+      }
+    },
+    [showToast]
+  );
+
+  const reportFamilySymptomTriage = useCallback(
+    (
+      patientId: string,
+      targetId: 'INDEX_OAT' | string,
+      symptomId: FamilySymptomTriageId,
+      notes?: string
+    ): FamilySymptomAlert | null => {
+      const opt = FAMILY_SYMPTOM_TRIAGE_OPTIONS.find((o) => o.id === symptomId);
+      const targetPatient = patients.find((p) => p.id === patientId);
+      if (!opt || !targetPatient) return null;
+
+      const isIndex = targetId === 'INDEX_OAT';
+      const targetMember = isIndex
+        ? null
+        : targetPatient.familyMembers.find((m) => m.id === targetId) || null;
+      const memberName = isIndex ? targetPatient.name : targetMember?.name || targetPatient.name;
+
+      const alert: FamilySymptomAlert = {
+        id: `FSA-${Date.now()}`,
+        patientId,
+        patientName: targetPatient.name,
+        rw: targetPatient.rw,
+        memberId: targetId,
+        memberName,
+        therapyType: isIndex ? 'OAT' : 'TPT',
+        symptomId,
+        symptomLabel: opt.title,
+        severity: opt.severity,
+        reportedAt: getNowTimestampStr(),
+        notes: notes?.trim() || '',
+        resolved: opt.severity === 'normal_education',
+      };
+
+      setPatients((prev) =>
+        prev.map((p) => {
+          if (p.id !== patientId) return p;
+          if (isIndex && p.oatTherapy) {
+            return {
+              ...p,
+              oatTherapy: {
+                ...p.oatTherapy,
+                lastSymptomAlert: alert,
+              },
+            };
+          }
+          return {
+            ...p,
+            familyMembers: p.familyMembers.map((m) => {
+              if (m.id !== targetId) return m;
+              const prevMild = m.sideEffects?.mild || [];
+              const prevSevere = m.sideEffects?.severe || [];
+              const nextMild =
+                opt.severity !== 'critical_alert'
+                  ? Array.from(new Set([...prevMild, opt.title]))
+                  : prevMild;
+              const nextSevere =
+                opt.severity === 'critical_alert'
+                  ? Array.from(new Set([...prevSevere, opt.title]))
+                  : prevSevere;
+              return {
+                ...m,
+                lastFamilySymptomAlert: alert,
+                sideEffects: {
+                  mild: nextMild,
+                  severe: nextSevere,
+                  reportedAt: getTodayDateStr(),
+                  reportedBy: 'Portal Keluarga (PMO Mandiri)',
+                  notes: notes?.trim() || opt.guidanceTitle,
+                },
+              };
+            }),
+          };
+        })
+      );
+
+      if (opt.severity === 'critical_alert') {
+        showToast(
+          `ALERT BAHAYA terkirim ke Dokter Puskesmas Ciracas untuk ${memberName}! Hentikan obat sementara & segera datang hari ini.`,
+          'error'
+        );
+      } else if (opt.severity === 'mild_watch') {
+        showToast(`Keluhan ringan ${memberName} tercatat & dikirim ke dokter Puskesmas.`, 'warning');
+      } else {
+        showToast(`Edukasi tercatat: Efek obat normal & tidak berbahaya.`, 'success');
+      }
+      return alert;
+    },
+    [patients, showToast]
+  );
+
+  const resolveFamilySymptomAlert = useCallback(
+    (patientId: string, targetId: 'INDEX_OAT' | string) => {
+      setPatients((prev) =>
+        prev.map((p) => {
+          if (p.id !== patientId) return p;
+          if (targetId === 'INDEX_OAT' && p.oatTherapy?.lastSymptomAlert) {
+            return {
+              ...p,
+              oatTherapy: {
+                ...p.oatTherapy,
+                lastSymptomAlert: { ...p.oatTherapy.lastSymptomAlert, resolved: true },
+              },
+            };
+          }
+          return {
+            ...p,
+            familyMembers: p.familyMembers.map((m) =>
+              m.id === targetId && m.lastFamilySymptomAlert
+                ? { ...m, lastFamilySymptomAlert: { ...m.lastFamilySymptomAlert, resolved: true } }
+                : m
+            ),
+          };
+        })
+      );
+      showToast('Alert keluhan keluarga telah ditandai selesai ditindaklanjuti.', 'success');
+    },
+    [showToast]
+  );
+
+  const saveKaderNeutralTicket = useCallback(
+    (
+      patientId: string,
+      payload: {
+        members: { id?: string; name: string; age: number; relation: string; livesTogether: boolean }[];
+        plannedVisitDate: string;
+        nonMedicalBarrier: string;
+        notes: string;
+      }
+    ) => {
+      const todayStr = getTodayDateStr();
+      setPatients((prev) =>
+        prev.map((p) => {
+          if (p.id !== patientId) return p;
+          const existingMap = new Map(p.familyMembers.map((m) => [m.id, m]));
+          const nextMembers: FamilyMember[] = payload.members.map((dm, idx) => {
+            const existing = dm.id ? existingMap.get(dm.id) : undefined;
+            if (existing) {
+              return {
+                ...existing,
+                name: dm.name.trim() || existing.name,
+                age: Number.isNaN(dm.age) ? existing.age : dm.age,
+                relation: dm.relation || existing.relation,
+                livesTogether: dm.livesTogether,
+              };
+            }
+            const ageNum = Number.isNaN(dm.age) ? 0 : dm.age;
+            return {
+              id: `FM-KDR-${Date.now()}-${idx}`,
+              name: dm.name.trim(),
+              age: ageNum,
+              relation: dm.relation || 'Anggota Rumah',
+              livesTogether: dm.livesTogether,
+              livedTogetherLast3Months: false,
+              riskFactor: 'Tidak Ada',
+              healthConditions: ['Sehat'],
+              arrivedAtPuskesmas: false,
+              symptoms: { cough2Weeks: false, fever: false, weightLoss: false, nightSweats: false },
+              diagnosticResult: 'pending',
+              excludedActiveTB: false,
+              tptGiven: false,
+              tptStatus: 'not_started',
+              tptRegimen: ageNum < 2 ? '3HR' : '3HP',
+              tptStartDate: '',
+              tptProgress: 'started',
+              currentDose: 0,
+              totalDoses: getDefaultTotalDosesForRegimen(ageNum < 2 ? '3HR' : '3HP'),
+              remainingStock: getDefaultTotalDosesForRegimen(ageNum < 2 ? '3HR' : '3HP'),
+              adherenceLogs: [],
+            };
+          });
+          return {
+            ...p,
+            fieldVerified: true,
+            fieldVerifiedAt: todayStr,
+            fieldVerifiedBy: currentUser?.name || 'Kader RW',
+            plannedVisitDate: payload.plannedVisitDate || p.plannedVisitDate,
+            kaderNonMedicalBarrier: payload.nonMedicalBarrier,
+            plannedVisitNotes: payload.notes,
+            familyMembers: nextMembers,
+          };
+        })
+      );
+      showToast(
+        'Tiket verifikasi penghuni rumah & jadwal kunjungan berhasil disimpan ke Puskesmas!',
+        'success'
+      );
+    },
+    [currentUser?.name, showToast]
+  );
+
+  const recordPosyanduWeighing = useCallback(
+    (
+      patientId: string,
+      memberId: 'INDEX' | string,
+      payload: {
+        beratKg: number;
+        statusBcg?: BcgStatus;
+        catatan?: string;
+        dicatatOleh?: WeightRecorderRole;
+        posyanduId?: string;
+        namaPosyandu?: string;
+      }
+    ) => {
+      if (!payload.beratKg || Number.isNaN(payload.beratKg) || payload.beratKg <= 0) {
+        showToast('Mohon masukkan berat badan (kg) yang valid.', 'error');
+        return;
+      }
+      const todayStr = getTodayDateStr();
+      const recorder: WeightRecorderRole =
+        payload.dicatatOleh || (currentUser?.role === 'posyandu' ? 'Posyandu' : 'Nakes');
+      const newEntry: WeightHistoryEntry = {
+        id: `WH-${Date.now()}`,
+        tanggal: todayStr,
+        beratKg: Number(payload.beratKg.toFixed(2)),
+        dicatatOleh: recorder,
+        catatan: payload.catatan?.trim() || undefined,
+      };
+
+      const targetPatient = patients.find((p) => p.id === patientId);
+      const targetMember =
+        memberId === 'INDEX'
+          ? null
+          : targetPatient?.familyMembers.find((m) => m.id === memberId) || null;
+      const childName = memberId === 'INDEX' ? targetPatient?.name || '' : targetMember?.name || '';
+      const existingHistory =
+        memberId === 'INDEX'
+          ? targetPatient?.riwayatBeratBadan || []
+          : targetMember?.riwayatBeratBadan || [];
+      const evaluatedHistory: WeightHistoryEntry[] = [...existingHistory, newEntry];
+
+      setPatients((prev) =>
+        prev.map((p) => {
+          if (p.id !== patientId) return p;
+          if (memberId === 'INDEX') {
+            return {
+              ...p,
+              weightKg: newEntry.beratKg,
+              statusBcg: payload.statusBcg ?? p.statusBcg,
+              posyanduId: payload.posyanduId ?? p.posyanduId,
+              namaPosyandu: payload.namaPosyandu ?? p.namaPosyandu,
+              riwayatBeratBadan: [...(p.riwayatBeratBadan || []), newEntry],
+            };
+          }
+          return {
+            ...p,
+            familyMembers: p.familyMembers.map((m) => {
+              if (m.id !== memberId) return m;
+              return {
+                ...m,
+                weightKg: newEntry.beratKg,
+                statusBcg: payload.statusBcg ?? m.statusBcg,
+                posyanduId: payload.posyanduId ?? m.posyanduId,
+                namaPosyandu: payload.namaPosyandu ?? m.namaPosyandu,
+                riwayatBeratBadan: [...(m.riwayatBeratBadan || []), newEntry],
+              };
+            }),
+          };
+        })
+      );
+
+      const faltering = evaluateWeightFaltering(evaluatedHistory);
+      const doseAlert = checkDoseAdjustmentAlert(evaluatedHistory);
+
+      if (currentUser?.role === 'posyandu') {
+        if (faltering.status === 'red_flag_faltering') {
+          showToast(
+            `Penimbangan ${childName || 'balita'} (${newEntry.beratKg} kg) tercatat. ${faltering.neutralPosyanduMessage}`,
+            'warning'
+          );
+        } else {
+          showToast(
+            `Hasil penimbangan ${childName || 'balita'} (${newEntry.beratKg} kg) & data BCG berhasil disimpan ke Puskesmas Ciracas.`,
+            'success'
+          );
+        }
+      } else if (faltering.status === 'red_flag_faltering') {
+        showToast(`RED FLAG: ${childName || 'Balita'} — ${faltering.message}`, 'error');
+      } else if (doseAlert.needsDoseAdjustment && doseAlert.message) {
+        showToast(`Penimbangan tersimpan (${newEntry.beratKg} kg). ${doseAlert.message}`, 'warning');
+      } else {
+        showToast(
+          `Penimbangan ${childName || 'balita'} (${newEntry.beratKg} kg) & status BCG berhasil diperbarui.`,
+          'success'
+        );
+      }
+    },
+    [currentUser?.role, patients, showToast]
+  );
+
+  const requestPosyanduMonitoring = useCallback(
+    (
+      patientId: string,
+      memberId: 'INDEX' | string,
+      posyanduInfo?: { posyanduId?: string; namaPosyandu?: string }
+    ) => {
+      setPatients((prev) =>
+        prev.map((p) => {
+          if (p.id !== patientId) return p;
+          if (memberId === 'INDEX') {
+            return {
+              ...p,
+              posyanduMonitoringRequested: true,
+              posyanduId: posyanduInfo?.posyanduId ?? p.posyanduId,
+              namaPosyandu: posyanduInfo?.namaPosyandu ?? p.namaPosyandu,
+            };
+          }
+          return {
+            ...p,
+            familyMembers: p.familyMembers.map((m) =>
+              m.id === memberId
+                ? {
+                    ...m,
+                    posyanduMonitoringRequested: true,
+                    posyanduId: posyanduInfo?.posyanduId ?? m.posyanduId,
+                    namaPosyandu: posyanduInfo?.namaPosyandu ?? m.namaPosyandu,
+                  }
+                : m
+            ),
+          };
+        })
+      );
+      showToast(
+        'Tiket netral pemantauan berat badan & tumbuh kembang bulanan terkirim ke Portal Posyandu terkait (tanpa membuka diagnosis).',
+        'success'
+      );
+    },
+    [showToast]
+  );
+
+  const triggerSchoolPenjaringan = useCallback(
+    (namaSekolah: string, kelasList: string[], targetDate?: string) => {
+      const targetKey = normalizeSchoolNameKey(namaSekolah);
+      if (!targetKey) return;
+      const dateStr = targetDate || getTodayDateStr();
+
+      setPatients((prev) =>
+        prev.map((p) => {
+          const idxMatches =
+            normalizeSchoolNameKey(p.namaSekolah) === targetKey ||
+            (p.age >= 4 && p.age <= 18 && normalizeSchoolNameKey(p.schoolName) === targetKey);
+          let memberMatched = false;
+          const nextMembers = p.familyMembers.map((m) => {
+            if (normalizeSchoolNameKey(m.namaSekolah) === targetKey) {
+              memberMatched = true;
+              return {
+                ...m,
+                penjaringanSekolahTriggered: true,
+                penjaringanSekolahDate: dateStr,
+              };
+            }
+            return m;
+          });
+
+          if (!idxMatches && !memberMatched) return p;
+          return {
+            ...p,
+            penjaringanSekolahTriggered: true,
+            penjaringanSekolahDate: dateStr,
+            familyMembers: nextMembers,
+          };
+        })
+      );
+
+      const kelasLabel = kelasList.length > 0 ? kelasList.join(', ') : 'Kelas Sasaran';
+      showToast(
+        `Tiket netral "Program Penjaringan Kesehatan Berkala — ${kelasLabel}" berhasil dikirim ke Portal UKS ${namaSekolah} tanpa membuka data klinis.`,
+        'success'
+      );
+    },
+    [showToast]
+  );
+
+  const confirmSchoolPenjaringan = useCallback(
+    (
+      namaSekolah: string,
+      payload: { confirmedDate: string; readyCount: number; notes?: string }
+    ) => {
+      const targetKey = normalizeSchoolNameKey(namaSekolah);
+      if (!targetKey || !payload.confirmedDate) {
+        showToast('Mohon tentukan tanggal pelaksanaan penjaringan kesehatan.', 'error');
+        return;
+      }
+
+      setPatients((prev) =>
+        prev.map((p) => {
+          const idxMatches =
+            normalizeSchoolNameKey(p.namaSekolah) === targetKey ||
+            normalizeSchoolNameKey(p.schoolName) === targetKey;
+          const memberMatched = p.familyMembers.some(
+            (m) => normalizeSchoolNameKey(m.namaSekolah) === targetKey
+          );
+          if (!idxMatches && !memberMatched) return p;
+          return {
+            ...p,
+            penjaringanSekolahTriggered: true,
+            penjaringanSekolahConfirmedDate: payload.confirmedDate,
+            penjaringanSekolahReadyCount: payload.readyCount,
+            plannedVisitDate: payload.confirmedDate,
+            plannedVisitNotes:
+              payload.notes?.trim() ||
+              `Konfirmasi UKS ${namaSekolah}: ${payload.readyCount} siswa siap hadir penjaringan berkala.`,
+          };
+        })
+      );
+
+      showToast(
+        `Jadwal Penjaringan Kesehatan Berkala ${namaSekolah} (${payload.confirmedDate} • ${payload.readyCount} siswa) terkirim ke Puskesmas Kecamatan Ciracas!`,
+        'success'
+      );
+    },
+    [showToast]
+  );
+
   const resetDemoData = useCallback(() => {
     const freshPatients = getInitialPatients().map(normalizePatient);
     const freshLogs = getInitialOutreachLogs();
@@ -1791,6 +2857,7 @@ export function TptProvider({ children }: { children: React.ReactNode }) {
       if (typeof window !== 'undefined') {
         window.localStorage.setItem(STORAGE_KEYS.PATIENTS, JSON.stringify(freshPatients));
         window.localStorage.setItem(STORAGE_KEYS.OUTREACH_LOGS, JSON.stringify(freshLogs));
+        window.localStorage.setItem(STORAGE_KEYS.SCHEMA_VERSION, String(DATA_SCHEMA_VERSION));
       }
     } catch {
       // Abaikan kuota storage penuh
@@ -1832,6 +2899,8 @@ export function TptProvider({ children }: { children: React.ReactNode }) {
     selectedPatient,
     login,
     quickDemoLogin,
+    loginFamilyByCodePin,
+    quickDemoFamilyLogin,
     logout,
     createGeneXpertPatient,
     createJejaringFinding,
@@ -1854,6 +2923,17 @@ export function TptProvider({ children }: { children: React.ReactNode }) {
     recordJejaringOutreach,
     sendWhatsAppToJejaring,
     updateOutreachLogStatus,
+    toggleKaderConsent,
+    toggleHasSmartphone,
+    saveFamilySelfVerification,
+    recordFamilyMedicationTaken,
+    reportFamilySymptomTriage,
+    resolveFamilySymptomAlert,
+    saveKaderNeutralTicket,
+    recordPosyanduWeighing,
+    requestPosyanduMonitoring,
+    triggerSchoolPenjaringan,
+    confirmSchoolPenjaringan,
     resetDemoData,
   };
 

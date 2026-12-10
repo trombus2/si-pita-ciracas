@@ -119,6 +119,176 @@ export interface SideEffectsRecord {
   notes: string;
 }
 
+export type OatPhase = 'Fase Intensif' | 'Fase Lanjutan';
+
+export type FamilySymptomTriageId =
+  | 'red_urine'
+  | 'mild_nausea'
+  | 'jaundice_severe_vomit'
+  | 'blurred_vision_ethambutol';
+
+export type FamilySymptomSeverity = 'normal_education' | 'mild_watch' | 'critical_alert';
+
+export interface AdherenceLogEntry {
+  id: string;
+  date: string;
+  time: string;
+  therapyType: 'OAT' | 'TPT';
+  takenByName: string;
+}
+
+export interface FamilySymptomAlert {
+  id: string;
+  patientId: string;
+  patientName: string;
+  rw: RwCode;
+  memberId: string;
+  memberName: string;
+  therapyType: 'OAT' | 'TPT';
+  symptomId: FamilySymptomTriageId;
+  symptomLabel: string;
+  severity: FamilySymptomSeverity;
+  reportedAt: string;
+  notes?: string;
+  resolved?: boolean;
+}
+
+export interface OatTherapyRecord {
+  regimen: string;
+  phase: OatPhase;
+  currentDose: number;
+  totalDoses: number;
+  remainingStock: number;
+  weightKg?: number;
+  adherenceLogs: AdherenceLogEntry[];
+  lastSymptomAlert?: FamilySymptomAlert | null;
+}
+
+export interface PmoStockAlertItem {
+  patientId: string;
+  patientName: string;
+  rw: RwCode;
+  familyCode: string;
+  familyPhone: string;
+  targetId: string;
+  targetName: string;
+  therapyType: 'OAT' | 'TPT';
+  regimen: string;
+  remainingStock: number;
+  currentDose: number;
+  totalDoses: number;
+  takenToday: boolean;
+  hasSmartphone: boolean;
+}
+
+export type BcgStatus = 'sudah' | 'belum' | 'tidak_tahu';
+
+export type WeightRecorderRole = 'Nakes' | 'Keluarga' | 'Posyandu';
+
+export interface WeightHistoryEntry {
+  id: string;
+  tanggal: string;
+  beratKg: number;
+  dicatatOleh: WeightRecorderRole;
+  catatan?: string;
+}
+
+export type JenjangPendidikan =
+  | 'PAUD/TK'
+  | 'SD/MI'
+  | 'SMP/MTs'
+  | 'SMA/SMK/MA'
+  | 'Pesantren/Lainnya';
+
+export type TipeKasusTbAnak =
+  | 'tb_paru_bakteriologis'
+  | 'tb_paru_klinis'
+  | 'tb_ekstraparu';
+
+export type PediatricWeightBand =
+  | '< 4 kg (Konsultasi Dokter)'
+  | '4–7 kg'
+  | '8–11 kg'
+  | '12–15 kg'
+  | '16–24 kg'
+  | '≥ 25 kg';
+
+export interface DoseAdjustmentResult {
+  currentBand: PediatricWeightBand | null;
+  previousBand: PediatricWeightBand | null;
+  needsDoseAdjustment: boolean;
+  message: string | null;
+}
+
+export interface WeightFalteringResult {
+  status: 'normal' | 'insufficient_data' | 'red_flag_faltering';
+  latestKg: number | null;
+  deltaLastKg: number | null;
+  message: string;
+  neutralPosyanduMessage: string;
+}
+
+export interface SchoolClusterMemberItem {
+  patientId: string;
+  memberId: string | 'INDEX';
+  name: string;
+  age: number;
+  kelas: string;
+  jenjang: string;
+  isActiveTb: boolean;
+  tipeKasusTbAnak?: TipeKasusTbAnak;
+  tptStatusLabel: string;
+  rw: RwCode;
+}
+
+export interface SchoolClusterStratifiedGroup {
+  normalizedKey: string;
+  namaSekolah: string;
+  sekolahId?: string;
+  pic?: JejaringContact;
+  priority: 'TINGGI' | 'SEDANG';
+  priorityReason: string;
+  activeTbCount: number;
+  contactTptCount: number;
+  classesAffected: string[];
+  members: SchoolClusterMemberItem[];
+  penjaringanTriggered: boolean;
+  penjaringanDate?: string;
+  penjaringanConfirmedDate?: string;
+  penjaringanReadyCount?: number;
+  primaryPatientId: string;
+}
+
+export interface PosyanduBalitaItem {
+  patientId: string;
+  patientName: string;
+  memberId: string | 'INDEX';
+  name: string;
+  age: number;
+  rw: RwCode;
+  posyanduId?: string;
+  namaPosyandu: string;
+  statusBcg: BcgStatus;
+  latestWeightKg: number | null;
+  weightBand: PediatricWeightBand | null;
+  doseAlert: DoseAdjustmentResult;
+  faltering: WeightFalteringResult;
+  riwayatBeratBadan: WeightHistoryEntry[];
+  posyanduMonitoringRequested: boolean;
+  kaderConsentGiven: boolean;
+}
+
+export interface PosyanduGroupSummary {
+  namaPosyandu: string;
+  posyanduId?: string;
+  pic?: JejaringContact;
+  totalBalita: number;
+  doseAlertCount: number;
+  falteringCount: number;
+  belumBcgCount: number;
+  items: PosyanduBalitaItem[];
+}
+
 export interface FamilyMember {
   id: string;
   name: string;
@@ -126,6 +296,19 @@ export interface FamilyMember {
   relation: string;
   livesTogether: boolean;
   livedTogetherLast3Months?: boolean;
+  weightKg?: number;
+  posyanduId?: string;
+  namaPosyandu?: string;
+  statusBcg?: BcgStatus;
+  riwayatBeratBadan?: WeightHistoryEntry[];
+  posyanduMonitoringRequested?: boolean;
+  sekolahId?: string;
+  namaSekolah?: string;
+  jenjangPendidikan?: JenjangPendidikan;
+  kelas?: string;
+  tipeKasusTbAnak?: TipeKasusTbAnak;
+  penjaringanSekolahTriggered?: boolean;
+  penjaringanSekolahDate?: string;
   riskFactor: RiskFactor;
   healthConditions: FieldHealthConditionId[];
   arrivedAtPuskesmas: boolean;
@@ -140,6 +323,11 @@ export interface FamilyMember {
   tptStartDate: string;
   tptProgress?: TptProgressStage;
   tptMonth1Date?: string;
+  currentDose?: number;
+  totalDoses?: number;
+  remainingStock?: number;
+  adherenceLogs?: AdherenceLogEntry[];
+  lastFamilySymptomAlert?: FamilySymptomAlert | null;
   sideEffects?: SideEffectsRecord;
   referral?: HospitalReferral;
 }
@@ -204,6 +392,29 @@ export interface IndexPatient {
   sourceSchoolClusterPatientId?: string;
   sourceSchoolContactId?: string;
   sourceSchoolPositiveStudent?: string;
+  familyCode?: string;
+  familyPin?: string;
+  familyPhone?: string;
+  hasSmartphone?: boolean;
+  householdVerifiedAt?: string | null;
+  kaderConsentGiven?: boolean;
+  kaderNonMedicalBarrier?: string;
+  oatTherapy?: OatTherapyRecord;
+  weightKg?: number;
+  posyanduId?: string;
+  namaPosyandu?: string;
+  statusBcg?: BcgStatus;
+  riwayatBeratBadan?: WeightHistoryEntry[];
+  posyanduMonitoringRequested?: boolean;
+  sekolahId?: string;
+  namaSekolah?: string;
+  jenjangPendidikan?: JenjangPendidikan;
+  kelas?: string;
+  tipeKasusTbAnak?: TipeKasusTbAnak;
+  penjaringanSekolahTriggered?: boolean;
+  penjaringanSekolahDate?: string;
+  penjaringanSekolahConfirmedDate?: string;
+  penjaringanSekolahReadyCount?: number;
   familyMembers: FamilyMember[];
 }
 
@@ -216,7 +427,7 @@ export interface KaderInfo {
   role: string;
 }
 
-export type UserRole = 'nakes' | 'kader' | 'posyandu' | 'sekolah';
+export type UserRole = 'nakes' | 'kader' | 'posyandu' | 'sekolah' | 'keluarga';
 
 export interface UserAccount {
   username: string;
@@ -229,6 +440,8 @@ export interface UserAccount {
   sumberJejaring?: SumberJejaring;
   jejaringContactId?: string;
   namaUnit?: string;
+  familyPatientId?: string;
+  familyCode?: string;
 }
 
 export type OutreachLogStatus =
@@ -439,8 +652,14 @@ export interface DashboardAnalytics {
   returnedReferrals: ReturnedReferralNotification[];
   activeReferralsCount: number;
   schoolClusters: SchoolClusterNotification[];
+  stratifiedSchoolClusters: SchoolClusterStratifiedGroup[];
+  posyanduBalitaGroups: PosyanduGroupSummary[];
   jejaringStats: JejaringStat[];
   sideEffectReports: SideEffectReportItem[];
+  familyCriticalAlerts: FamilySymptomAlert[];
+  lowStockAlerts: PmoStockAlertItem[];
+  missedTodayPmo: PmoStockAlertItem[];
+  noSmartphoneFamilies: IndexPatient[];
 }
 
 export type ToastType = 'success' | 'warning' | 'error';
@@ -493,6 +712,15 @@ export interface NewGeneXpertForm {
   geneXpertResult: GeneXpertResult;
   sumberJejaring: SumberJejaring;
   jejaringContactId: string;
+  weightKg?: string;
+  posyanduId?: string;
+  namaPosyandu?: string;
+  statusBcg?: BcgStatus;
+  sekolahId?: string;
+  namaSekolah?: string;
+  jenjangPendidikan?: JenjangPendidikan;
+  kelas?: string;
+  tipeKasusTbAnak?: TipeKasusTbAnak;
 }
 
 export interface NewFamilyMemberForm {
@@ -502,6 +730,14 @@ export interface NewFamilyMemberForm {
   livesTogether: boolean;
   livedTogetherLast3Months: boolean;
   riskFactor: RiskFactor;
+  weightKg?: string;
+  posyanduId?: string;
+  namaPosyandu?: string;
+  statusBcg?: BcgStatus;
+  sekolahId?: string;
+  namaSekolah?: string;
+  jenjangPendidikan?: JenjangPendidikan;
+  kelas?: string;
 }
 
 export interface NewJejaringFindingForm {
